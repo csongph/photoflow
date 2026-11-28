@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
@@ -83,4 +85,21 @@ def init_db() -> None:
                         connection.execute(text(f'ALTER TABLE "{table}" ADD COLUMN "{name}" {declaration}'))
         with engine.begin() as connection:
             connection.execute(text("UPDATE jobs SET available_at = CURRENT_TIMESTAMP WHERE available_at IS NULL"))
+    from .models import Event
+    from .security import hash_gallery_pin
+
+    with SessionLocal() as db:
+        changed = False
+        for event in db.query(Event).all():
+            try:
+                gallery = json.loads(event.gallery_json or "{}")
+            except (TypeError, json.JSONDecodeError):
+                continue
+            pin = str(gallery.get("optional_pin") or "").strip()
+            if pin and not pin.startswith(("hmac256$", "sha256$")):
+                gallery["optional_pin"] = hash_gallery_pin(pin)
+                event.gallery_json = json.dumps(gallery, ensure_ascii=False)
+                changed = True
+        if changed:
+            db.commit()
 

@@ -24,6 +24,7 @@ from ..database import get_db
 from ..models import Event, Job, Photo, Setting, Upload
 from ..schemas.local import EventCreate, EventOut
 from ..security import COOKIE_NAME, auth_enabled, valid_session
+from ..security import hash_gallery_pin
 from ..queue.worker import recover_publish_jobs
 from ..sync.cloud import CloudSyncError, delete_cloud_event, enabled as cloud_sync_enabled
 from ..utils.files import atomic_json, safe_slug, sha256_file
@@ -477,7 +478,7 @@ def create_event(payload: EventCreate, db: Session = Depends(get_db)):
         preset_id="neutral",
         processing_profile="Passthrough",
         auto_correction_json="{}",
-        gallery_json=payload.gallery.model_dump_json(),
+        gallery_json=json.dumps({**payload.gallery.model_dump(), "optional_pin": hash_gallery_pin(payload.gallery.optional_pin)}, ensure_ascii=False),
         drive_json=payload.drive.model_dump_json(),
     )
     db.add(event)

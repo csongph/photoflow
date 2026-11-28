@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import Event, Photo, Upload
 from ..security import _secret
+from ..security import gallery_pin_matches
 from ..utils.public_url import public_gallery_url
 
 router = APIRouter(prefix="/api/gallery", tags=["local-gallery"])
@@ -26,7 +27,9 @@ PIN_COOKIE = "momentlink_gallery_access"
 PIN_TTL_SECONDS = 12 * 60 * 60
 PIN_ATTEMPTS = 8
 PIN_WINDOW_SECONDS = 300
+PIN_GLOBAL_ATTEMPTS = 400
 _pin_failures: dict[tuple[str, str], list[float]] = {}
+_pin_public_failures: dict[str, list[float]] = {}
 _pin_failures_lock = Lock()
 _qr_lock = Lock()
 
@@ -72,7 +75,7 @@ def gallery_pin(event: Event) -> str:
 
 def pin_ok(event: Event, pin: str = "") -> bool:
     expected = gallery_pin(event)
-    return not expected or hmac.compare_digest(pin, expected)
+    return not expected or gallery_pin_matches(expected, pin)
 
 
 def pin_cookie_value(event: Event) -> str:
@@ -108,8 +111,21 @@ def check_pin_rate(request: Request, public_id: str) -> int:
     key = (_client_ip(request), public_id)
     now = time.monotonic()
     with _pin_failures_lock:
+        for old_key, stamps in list(_pin_failures.items()):
+            fresh = [stamp for stamp in stamps if now - stamp < PIN_WINDOW_SECONDS]
+            if fresh:
+                _pin_failures[old_key] = fresh
+            else:
+                _pin_failures.pop(old_key, None)
+        global_attempts = [stamp for stamp in _pin_public_failures.get(public_id, []) if now - stamp < PIN_WINDOW_SECONDS]
+        if global_attempts:
+            _pin_public_failures[public_id] = global_attempts
+        else:
+            _pin_public_failures.pop(public_id, None)
         attempts = [stamp for stamp in _pin_failures.get(key, []) if now - stamp < PIN_WINDOW_SECONDS]
         _pin_failures[key] = attempts
+        if len(global_attempts) >= PIN_GLOBAL_ATTEMPTS:
+            return max(1, int(PIN_WINDOW_SECONDS - (now - global_attempts[0])))
         return max(1, int(PIN_WINDOW_SECONDS - (now - attempts[0]))) if len(attempts) >= PIN_ATTEMPTS else 0
 
 
@@ -120,6 +136,7 @@ def record_pin_failure(request: Request, public_id: str) -> None:
         attempts = [stamp for stamp in _pin_failures.get(key, []) if now - stamp < PIN_WINDOW_SECONDS]
         attempts.append(now)
         _pin_failures[key] = attempts
+        _pin_public_failures.setdefault(public_id, []).append(now)
 
 
 def _client_ip(request: Request) -> str:
@@ -149,7 +166,8 @@ def unlock_gallery(public_id: str, payload: dict, request: Request, response: Re
         record_pin_failure(request, public_id)
         raise HTTPException(403, "PIN ไม่ถูกต้อง")
     with _pin_failures_lock:
-        _pin_failures.pop((request.client.host if request.client else "unknown", public_id), None)
+        _pin_failures.pop((_client_ip(request), public_id), None)
+        _pin_public_failures.pop(public_id, None)
     return {"ok": True}
 
 

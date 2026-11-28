@@ -38,6 +38,31 @@ def _secret() -> bytes:
     return _PROCESS_SESSION_SECRET
 
 
+def hash_gallery_pin(value: str) -> str:
+    pin = value.strip()
+    if not pin:
+        return ""
+    pepper = os.getenv("GALLERY_PIN_PEPPER", "").encode("utf-8")
+    if pepper:
+        return "hmac256$" + hmac.new(pepper, pin.encode("utf-8"), hashlib.sha256).hexdigest()
+    return "sha256$" + hashlib.sha256(pin.encode("utf-8")).hexdigest()
+
+
+def gallery_pin_matches(expected: str, supplied: str) -> bool:
+    expected = expected.strip()
+    if expected.startswith("hmac256$"):
+        pepper = os.getenv("GALLERY_PIN_PEPPER", "").encode("utf-8")
+        if not pepper:
+            return False
+        digest = hmac.new(pepper, supplied.strip().encode("utf-8"), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(expected, "hmac256$" + digest)
+    if expected.startswith("sha256$"):
+        digest = hashlib.sha256(supplied.strip().encode("utf-8")).hexdigest()
+        return hmac.compare_digest(expected, "sha256$" + digest)
+    # Temporary compatibility for event objects created before migration.
+    return hmac.compare_digest(supplied.strip(), expected)
+
+
 def _sign(value: str) -> str:
     return hmac.new(_secret(), value.encode("utf-8"), hashlib.sha256).hexdigest()
 

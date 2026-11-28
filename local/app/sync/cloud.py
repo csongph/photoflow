@@ -15,6 +15,7 @@ import httpx
 from ..config import settings
 from ..database import SessionLocal
 from ..models import Event, Photo, Setting
+from ..security import hash_gallery_pin
 
 log = logging.getLogger("photoflow")
 _synced_event_hashes: dict[str, str] = {}
@@ -64,7 +65,7 @@ def event_payload(event: Event) -> dict[str, Any]:
     pin = str(gallery_settings.pop("optional_pin", "") or "").strip()
     for key in ("sponsor_name", "sponsor_logo", "sponsor_hashtag", "sponsor_promo", "sponsor_promo_link"):
         gallery_settings.pop(key, None)
-    gallery_settings["pin_hash"] = _gallery_pin_hash(pin)
+    gallery_settings["pin_hash"] = pin if pin.startswith(("hmac256$", "sha256$")) else hash_gallery_pin(pin)
     photo_strip = gallery_settings.get("photo_strip") if isinstance(gallery_settings.get("photo_strip"), dict) else {}
     gallery_settings["photo_strip_enabled"] = bool(photo_strip.get("enabled"))
     gallery_settings["photo_strip_config_json"] = json.dumps(photo_strip, ensure_ascii=False, separators=(",", ":"))

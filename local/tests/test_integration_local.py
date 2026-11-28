@@ -934,6 +934,21 @@ def test_settings_endpoint_rejects_unlisted_secret_keys():
         assert db.get(Setting, "google_refresh_token") is None
 
 
+def test_init_db_migrates_plaintext_gallery_pin_to_hash(tmp_path: Path):
+    reset_db()
+    event = make_event(tmp_path)
+    with SessionLocal() as db:
+        row = db.get(Event, event.id)
+        row.gallery_json = json.dumps({"optional_pin": "246810"})
+        db.commit()
+    init_db()
+    with SessionLocal() as db:
+        row = db.get(Event, event.id)
+        saved_pin = json.loads(row.gallery_json)["optional_pin"]
+        assert saved_pin.startswith(("hmac256$", "sha256$"))
+        assert saved_pin != "246810"
+
+
 def test_permanently_failed_upload_job_marks_upload_failed(tmp_path: Path):
     reset_db()
     event = make_event(tmp_path)

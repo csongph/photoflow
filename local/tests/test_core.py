@@ -49,16 +49,28 @@ def test_google_token_encryption_round_trip_and_legacy_read(monkeypatch):
 
 
 def test_gallery_pin_rate_limits_are_scoped_to_each_client_ip():
-    from local.app.routers.gallery import _pin_failures, check_pin_rate, record_pin_failure
+    from local.app.routers.gallery import _pin_failures, _pin_public_failures, check_pin_rate, record_pin_failure
     client = lambda ip: __import__("starlette.requests", fromlist=["Request"]).Request({
         "type": "http", "method": "POST", "path": "/unlock", "headers": [(b"x-forwarded-for", ip.encode())],
         "query_string": b"", "server": ("localhost", 80), "client": ("127.0.0.1", 1), "scheme": "http",
     })
     _pin_failures.clear()
+    _pin_public_failures.clear()
     for _ in range(8):
         record_pin_failure(client("198.51.100.1"), "event")
     assert check_pin_rate(client("198.51.100.1"), "event") > 0
     assert check_pin_rate(client("198.51.100.2"), "event") == 0
+
+
+def test_gallery_pin_rate_limit_has_a_global_per_gallery_ceiling():
+    from local.app.routers.gallery import _pin_public_failures, check_pin_rate
+    _pin_public_failures["global-cap-test"] = [__import__("time").monotonic()] * 400
+    request = __import__("starlette.requests", fromlist=["Request"]).Request({
+        "type": "http", "method": "POST", "path": "/unlock", "headers": [],
+        "query_string": b"", "server": ("localhost", 80), "client": ("192.0.2.1", 1), "scheme": "http",
+    })
+    assert check_pin_rate(request, "global-cap-test") > 0
+    _pin_public_failures.pop("global-cap-test", None)
 
 
 def test_sync_event_skips_unchanged_payload(monkeypatch):
