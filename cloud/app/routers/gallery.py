@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import time
 from datetime import timezone
 import tempfile
@@ -29,6 +30,7 @@ PIN_WINDOW_SECONDS = 300
 MAX_PHOTO_BYTES = 100 * 1024 * 1024
 _pin_failures: dict[tuple[str, str], list[float]] = {}
 _pin_failures_lock = Lock()
+_COOKIE_SIGNING_SECRET = os.getenv("GALLERY_PIN_PEPPER", "").encode("utf-8") or secrets.token_bytes(32)
 
 
 def pin_ok(event: Event, pin: str = "") -> bool:
@@ -46,7 +48,8 @@ def require_gallery_access(event: Event, pin: str = "") -> None:
 def pin_cookie_value(public_id: str, pin_hash_value: str) -> str:
     expires = str(int(time.time()) + PIN_TTL_SECONDS)
     body = f"{public_id}:{expires}"
-    signature = hmac.new(pin_hash_value.encode(), body.encode(), hashlib.sha256).hexdigest()
+    key = hmac.new(_COOKIE_SIGNING_SECRET, pin_hash_value.encode("utf-8"), hashlib.sha256).digest()
+    signature = hmac.new(key, body.encode(), hashlib.sha256).hexdigest()
     return f"{expires}.{signature}"
 
 
@@ -58,7 +61,8 @@ def cookie_pin_ok(event: Event, token: str) -> bool:
         if int(expires) < int(time.time()):
             return False
         body = f"{event.public_id}:{expires}"
-        expected = hmac.new(event.pin_hash.encode(), body.encode(), hashlib.sha256).hexdigest()
+        key = hmac.new(_COOKIE_SIGNING_SECRET, event.pin_hash.encode("utf-8"), hashlib.sha256).digest()
+        expected = hmac.new(key, body.encode(), hashlib.sha256).hexdigest()
         return hmac.compare_digest(signature, expected)
     except (ValueError, TypeError):
         return False
@@ -98,7 +102,7 @@ def grant_pin_access(event: Event, request: Request, response: Response, pin: st
     if not pin_ok(event, pin):
         return False
     is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
-    response.set_cookie(PIN_COOKIE, pin_cookie_value(event.public_id, event.pin_hash), max_age=PIN_TTL_SECONDS, httponly=True, secure=is_https, samesite="none" if is_https else "lax", path=f"/api/gallery/{event.public_id}")
+    response.set_cookie(PIN_COOKIE, pin_cookie_value(event.public_id, event.pin_hash), max_age=PIN_TTL_SECONDS, httponly=True, secure=is_https, samesite="none" if is_https else "lax", path="/")
     return True
 
 

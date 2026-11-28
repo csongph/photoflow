@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..models import Event, Photo, Upload
+from ..security import _secret
 from ..utils.public_url import public_gallery_url
 
 router = APIRouter(prefix="/api/gallery", tags=["local-gallery"])
@@ -61,9 +62,9 @@ def pin_ok(event: Event, pin: str = "") -> bool:
 
 def pin_cookie_value(event: Event) -> str:
     expires = str(int(time.time()) + PIN_TTL_SECONDS)
-    secret = hashlib.sha256(event.id.encode()).hexdigest()
+    secret = hmac.new(_secret(), gallery_pin(event).encode("utf-8"), hashlib.sha256).digest()
     payload = f"{event.public_id}:{expires}"
-    signature = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    signature = hmac.new(secret, payload.encode(), hashlib.sha256).hexdigest()
     return f"{expires}.{signature}"
 
 
@@ -74,9 +75,9 @@ def cookie_pin_ok(event: Event, request: Request) -> bool:
             return False
         if int(expires) < int(time.time()):
             return False
-        secret = hashlib.sha256(event.id.encode()).hexdigest()
+        secret = hmac.new(_secret(), gallery_pin(event).encode("utf-8"), hashlib.sha256).digest()
         payload = f"{event.public_id}:{expires}"
-        expected = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+        expected = hmac.new(secret, payload.encode(), hashlib.sha256).hexdigest()
         return hmac.compare_digest(signature, expected)
     except (ValueError, TypeError):
         return False
@@ -113,7 +114,7 @@ def grant_pin_access(event: Event, request: Request, response: Response, pin: st
         return True
     if not pin_ok(event, pin):
         return False
-    response.set_cookie(PIN_COOKIE, pin_cookie_value(event), max_age=PIN_TTL_SECONDS, httponly=True, secure=request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https", samesite="lax", path=f"/api/gallery/{event.public_id}")
+    response.set_cookie(PIN_COOKIE, pin_cookie_value(event), max_age=PIN_TTL_SECONDS, httponly=True, secure=request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https", samesite="lax", path="/")
     return True
 
 

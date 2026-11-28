@@ -607,6 +607,39 @@ def test_media_lookup_scales_to_three_thousand_photos_and_hides_unpublished(tmp_
         assert error.value.status_code == 404
 
 
+def test_gallery_pin_cookie_authorizes_media_and_expires_after_pin_change(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    reset_db()
+    event = make_event(tmp_path)
+    image = Path(event.root_path) / "THUMBNAILS" / "pin.jpg"
+    image.write_bytes(b"image")
+    with SessionLocal() as db:
+        event = db.get(Event, event.id)
+        event.gallery_json = json.dumps({"optional_pin": "246810"})
+        photo = Photo(event_id=event.id, capture_id="pin-photo", filename="pin.jpg", checksum="pin-media-checksum", thumbnail_path=str(image), published=True)
+        db.add(photo)
+        db.commit()
+        event_id, public_id = event.id, event.public_id
+
+    from fastapi.testclient import TestClient
+    from local.app.main import app
+
+    monkeypatch.setattr("local.app.main.auth_enabled", lambda: True)
+    monkeypatch.setattr("local.app.main.valid_session", lambda _token: False)
+    client = TestClient(app)
+    media_url = f"/media/{event_id}/THUMBNAILS/pin.jpg"
+    assert client.get(media_url).status_code == 403
+    unlocked = client.post(f"/api/gallery/{public_id}/unlock", json={"pin": "246810"})
+    assert unlocked.status_code == 200
+    assert "Path=/" in unlocked.headers["set-cookie"]
+    assert client.get(media_url).status_code == 200
+
+    with SessionLocal() as db:
+        event = db.get(Event, event_id)
+        event.gallery_json = json.dumps({"optional_pin": "135790"})
+        db.commit()
+    assert client.get(media_url).status_code == 403
+
+
 def test_drive_upload_name_is_flat_inside_root_folder(tmp_path: Path):
     reset_db()
     event = make_event(tmp_path)
