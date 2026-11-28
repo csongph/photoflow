@@ -607,6 +607,35 @@ def test_media_lookup_scales_to_three_thousand_photos_and_hides_unpublished(tmp_
         assert error.value.status_code == 404
 
 
+def test_watcher_retries_permission_error_and_processes_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    reset_db()
+    event = make_event(tmp_path)
+    incoming = Path(event.incoming_path) / "permission-retry.jpg"
+    Image.new("RGB", (40, 30), "blue").save(incoming, "JPEG")
+    import local.app.watcher.service as watcher_service
+
+    monkeypatch.setattr(watcher_service, "RETRY_BACKOFF_SECONDS", (0, 0, 0, 0))
+    monkeypatch.setattr(watcher_service, "wait_until_stable", lambda _path: True)
+    original_checksum = watcher_service.sha256_file
+    calls = 0
+
+    def fail_once(path: Path) -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise PermissionError("temporary file lock")
+        return original_checksum(path)
+
+    monkeypatch.setattr(watcher_service, "sha256_file", fail_once)
+    IncomingHandler(event.id).process_path(incoming)
+
+    with SessionLocal() as db:
+        photo = db.query(Photo).filter(Photo.event_id == event.id).one()
+        assert photo.filename == "permission-retry.jpg"
+        assert photo.status == "QUEUED"
+        assert calls >= 2
+
+
 def test_gallery_pin_cookie_authorizes_media_and_expires_after_pin_change(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     reset_db()
     event = make_event(tmp_path)
