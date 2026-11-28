@@ -3,7 +3,10 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
+from time import perf_counter
 
+import pytest
+from fastapi import HTTPException
 from PIL import Image
 from PIL import ImageChops
 from starlette.requests import Request
@@ -11,6 +14,7 @@ from starlette.responses import Response
 
 from local.app.database import Base, SessionLocal, engine, init_db
 from local.app.models import Event, Job, Photo, Setting, Upload
+from local.app.main import media
 from local.app.processing.pipeline import process_photo
 from local.app.queue.worker import JobWorker, recover_jobs
 from local.app.queue.worker import drive_filename
@@ -554,6 +558,53 @@ def test_kiosk_gallery_endpoint_only_returns_visible_published_photos(tmp_path: 
         request = Request({"type": "http", "method": "GET", "path": "/", "headers": [], "query_string": b"", "server": ("localhost", 80), "client": ("localhost", 1), "scheme": "http"})
         result = event_gallery_photos(event.id, request=request, page=1, page_size=100, db=db)
         assert [photo["filename"] for photo in result] == ["shown.jpg"]
+
+
+def test_media_lookup_scales_to_three_thousand_photos_and_hides_unpublished(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    reset_db()
+    event = make_event(tmp_path)
+    media_dir = Path(event.root_path) / "THUMBNAILS"
+    visible_path = media_dir / "photo-2999.jpg"
+    hidden_path = media_dir / "hidden.jpg"
+    unpublished_path = media_dir / "unpublished.jpg"
+    for path in (visible_path, hidden_path, unpublished_path):
+        path.write_bytes(b"image")
+
+    with SessionLocal() as db:
+        event = db.get(Event, event.id)
+        db.add_all([
+            Photo(
+                event_id=event.id,
+                capture_id=f"media-{index}",
+                filename=f"photo-{index}.jpg",
+                checksum=f"{index:064x}",
+                thumbnail_path=str(media_dir / f"photo-{index}.jpg"),
+                status="PUBLISHED",
+                published=True,
+            )
+            for index in range(3000)
+        ])
+        db.add(Photo(event_id=event.id, capture_id="hidden", filename="hidden.jpg", checksum="h" * 64, thumbnail_path=str(hidden_path), published=True, hidden=True))
+        db.add(Photo(event_id=event.id, capture_id="unpublished", filename="unpublished.jpg", checksum="u" * 64, thumbnail_path=str(unpublished_path), published=False, hidden=False))
+        db.commit()
+        event_id = event.id
+
+    monkeypatch.setattr("local.app.main.auth_enabled", lambda: True)
+    monkeypatch.setattr("local.app.main.valid_session", lambda _token: False)
+    request = Request({"type": "http", "method": "GET", "path": "/media", "headers": [], "query_string": b"", "server": ("localhost", 80), "client": ("127.0.0.1", 1234), "scheme": "http"})
+    for _ in range(3):
+        media(event_id, "THUMBNAILS", visible_path.name, request)
+    timings = []
+    for _ in range(10):
+        started = perf_counter()
+        assert Path(media(event_id, "THUMBNAILS", visible_path.name, request).path) == visible_path.resolve()
+        timings.append(perf_counter() - started)
+    assert sum(timings) / len(timings) < 0.010
+
+    for name in (hidden_path.name, unpublished_path.name):
+        with pytest.raises(HTTPException) as error:
+            media(event_id, "THUMBNAILS", name, request)
+        assert error.value.status_code == 404
 
 
 def test_drive_upload_name_is_flat_inside_root_folder(tmp_path: Path):

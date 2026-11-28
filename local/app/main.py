@@ -162,16 +162,20 @@ def media(event_id: str, variant: str, filename: str, request: Request):
         path = (root / variant / filename).resolve()
         if root not in path.parents or not path.is_file():
             raise HTTPException(404, "Not found")
-        matching_photos = db.query(Photo).filter(
+        photo_path = {
+            "THUMBNAILS": Photo.thumbnail_path,
+            "PREVIEWS": Photo.preview_path,
+            "FINISHED": Photo.finished_path,
+        }[variant]
+        matching_photos = db.query(photo_path).filter(
             Photo.event_id == event.id,
-            Photo.published == True,
-            Photo.hidden == False,
-        ).all()
+            Photo.published.is_(True),
+            Photo.hidden.is_(False),
+            photo_path.endswith(filename, autoescape=True),
+        ).limit(3).all()
         is_public_photo = any(
-            candidate
-            and Path(candidate).resolve() == path
-            for photo in matching_photos
-            for candidate in [photo.thumbnail_path if variant == "THUMBNAILS" else photo.preview_path if variant == "PREVIEWS" else photo.finished_path]
+            candidate and Path(candidate).resolve() == path
+            for (candidate,) in matching_photos
         )
         is_admin = not auth_enabled() or valid_session(request.cookies.get(COOKIE_NAME, ""))
         if not is_admin and not is_public_photo:
