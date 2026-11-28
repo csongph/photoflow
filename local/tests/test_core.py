@@ -11,6 +11,7 @@ from local.app.processing.pipeline import apply_photobooth_frame, fit_long_edge,
 from local.app.models import Event
 from local.app.database import engine
 from local.app.routers.events import qr_png_bytes
+from local.app.token_crypto import decrypt_token, encrypt_token
 from local.app.security import make_session, valid_session
 from local.app.utils.files import atomic_copy, safe_slug, sanitize_filename, sha256_file, unique_path, wait_until_stable
 
@@ -35,6 +36,16 @@ def test_qr_png_cache_returns_valid_shared_bytes_concurrently():
     assert all(result.startswith(b"\x89PNG\r\n\x1a\n") for result in results)
     assert len(set(results)) == 1
     assert qr_png_bytes.cache_info().misses == 1
+
+
+def test_google_token_encryption_round_trip_and_legacy_read(monkeypatch):
+    from cryptography.fernet import Fernet
+    monkeypatch.setenv("TOKEN_ENCRYPTION_KEY", Fernet.generate_key().decode("ascii"))
+    encrypted = encrypt_token("refresh-token-never-plaintext")
+    assert encrypted.startswith("fernet:v1:")
+    assert "refresh-token-never-plaintext" not in encrypted
+    assert decrypt_token(encrypted) == "refresh-token-never-plaintext"
+    assert decrypt_token("legacy-token") == "legacy-token"
 
 
 def test_file_stability_and_checksum(tmp_path: Path):

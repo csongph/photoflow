@@ -23,6 +23,7 @@ from local.app.routers.events import event_gallery_photos, publish_photo, update
 from local.app.routers.gallery import pin_ok
 from local.app.routers.gallery import photos as gallery_photos
 from local.app.routers.gallery import download_photo as gallery_download_photo
+from local.app.routers.settings import save_settings
 from local.app.utils.files import sha256_file
 from local.app.uploader.storage import GoogleAuthorizationExpired
 from local.app.watcher.service import IncomingHandler
@@ -922,6 +923,15 @@ def test_preflight_explains_how_to_fix_localhost_gallery_url(tmp_path: Path, mon
     assert not check["ok"]
     assert "PUBLIC_GALLERY_BASE_URL" in check["message"]
     assert ".env" in check["message"]
+
+
+def test_settings_endpoint_rejects_unlisted_secret_keys():
+    reset_db()
+    with SessionLocal() as db:
+        with pytest.raises(HTTPException) as exc:
+            save_settings({"google_refresh_token": "must-not-be-set-here"}, db=db)
+        assert exc.value.status_code == 400
+        assert db.get(Setting, "google_refresh_token") is None
 
 
 def test_permanently_failed_upload_job_marks_upload_failed(tmp_path: Path):

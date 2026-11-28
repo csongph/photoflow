@@ -361,7 +361,9 @@ class JobWorker:
             return
         if not Path(upload.local_path).exists():
             raise RuntimeError("Variant file is missing")
-        refresh_token = (db.get(Setting, "google_refresh_token").value if db.get(Setting, "google_refresh_token") else "")
+        from ..routers.google import google_refresh_token
+
+        refresh_token = google_refresh_token(db)
         root_folder = (db.get(Setting, "drive_root").value if db.get(Setting, "drive_root") else "CS.BXXM Events")
         provider = env_provider(refresh_token, root_folder)
         if not provider.configured:

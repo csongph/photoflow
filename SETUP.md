@@ -92,6 +92,8 @@ Local capture ไม่ต้องใช้อินเทอร์เน็ต
 
 ถ้า Google refresh token หรือ client secret เคยอยู่ใน Git history หรือสำเนา repository ให้เปิด [Google Account permissions](https://myaccount.google.com/permissions) แล้วนำสิทธิ์ MomentLink ออก จากนั้นสร้าง OAuth client secret ใหม่ใน Google Cloud Console และอัปเดต `.env` การล้าง Git history ไม่ได้ลบ token ออกจาก clone/fork เดิม จึงต้องเพิกถอน token เสมอ
 
+Refresh token ที่บันทึกใหม่จะถูกเข้ารหัสด้วย Fernet หากเว้น `TOKEN_ENCRYPTION_KEY` แอปจะสร้างคีย์ไว้ที่ `local/data/.token_key`; ต้องสำรองไฟล์นี้อย่างปลอดภัยพร้อมฐานข้อมูล เพราะหากคีย์หายจะอ่าน token ที่เข้ารหัสไว้ไม่ได้
+
 ### ตรวจ dependency
 
 ```powershell

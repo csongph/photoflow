@@ -195,10 +195,21 @@ def create_local_folder(payload: dict[str, str]):
 
 @router.post("")
 def save_settings(payload: dict[str, str], db: Session = Depends(get_db)):
+    allowed = {"event_root", "public_gallery_base_url", "drive_root", "worker_count", "jpeg_quality", "default_profile", "cloud_api_url"}
+    unknown = set(payload) - allowed
+    if unknown:
+        raise HTTPException(400, "Unsupported setting key")
     for key, value in payload.items():
-        if len(key) > 120:
-            continue
-        db.merge(Setting(key=key, value=str(value)))
+        text = str(value).strip()
+        if len(text) > 2048:
+            raise HTTPException(400, f"{key} is too long")
+        if key == "cloud_api_url" and text:
+            from urllib.parse import urlsplit
+            parsed = urlsplit(text)
+            local_http = parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+            if parsed.scheme != "https" and not local_http:
+                raise HTTPException(400, "cloud_api_url must use HTTPS (HTTP is allowed only for localhost)")
+        db.merge(Setting(key=key, value=text))
     db.commit()
     if "event_root" in payload:
         ensure_event_root(db)
