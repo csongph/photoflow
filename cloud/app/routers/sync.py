@@ -59,7 +59,12 @@ def event_out(event: Event, settings: GallerySettings | None, *, include_photos:
 
 def pin_hash(value: str) -> str:
     value = value.strip()
-    return hashlib.sha256(value.encode("utf-8")).hexdigest() if value else ""
+    if not value:
+        return ""
+    pepper = os.getenv("GALLERY_PIN_PEPPER", "").encode("utf-8")
+    if pepper:
+        return "hmac256$" + hmac.new(pepper, value.encode("utf-8"), hashlib.sha256).hexdigest()
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def _photo_strip_config(raw: str | None) -> dict:

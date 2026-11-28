@@ -34,8 +34,8 @@ MAX_PHOTO_BYTES = 100 * 1024 * 1024
 DOWNLOAD_SEMAPHORE = asyncio.Semaphore(8)
 _pin_failures: dict[tuple[str, str], list[float]] = {}
 _pin_failures_lock = Lock()
-_qr_lock = Lock()
 _COOKIE_SIGNING_SECRET = os.getenv("GALLERY_PIN_PEPPER", "").encode("utf-8") or secrets.token_bytes(32)
+_qr_lock = Lock()
 
 
 @lru_cache(maxsize=512)
@@ -53,7 +53,14 @@ def _qr_png(url: str) -> bytes:
 def pin_ok(event: Event, pin: str = "") -> bool:
     if not event.pin_hash:
         return True
-    supplied = hashlib.sha256(pin.strip().encode("utf-8")).hexdigest()
+    value = pin.strip().encode("utf-8")
+    if event.pin_hash.startswith("hmac256$"):
+        pepper = os.getenv("GALLERY_PIN_PEPPER", "").encode("utf-8")
+        if not pepper:
+            return False
+        supplied = "hmac256$" + hmac.new(pepper, value, hashlib.sha256).hexdigest()
+    else:
+        supplied = hashlib.sha256(value).hexdigest()
     return hmac.compare_digest(event.pin_hash, supplied)
 
 
@@ -92,7 +99,7 @@ def has_gallery_access(event: Event, request: Request) -> bool:
 
 
 def check_pin_rate(request: Request, public_id: str) -> int:
-    key = (request.client.host if request.client else "unknown", public_id)
+    key = (_client_ip(request), public_id)
     now = time.monotonic()
     with _pin_failures_lock:
         attempts = [stamp for stamp in _pin_failures.get(key, []) if now - stamp < PIN_WINDOW_SECONDS]
@@ -103,12 +110,17 @@ def check_pin_rate(request: Request, public_id: str) -> int:
 
 
 def record_pin_failure(request: Request, public_id: str) -> None:
-    key = (request.client.host if request.client else "unknown", public_id)
+    key = (_client_ip(request), public_id)
     now = time.monotonic()
     with _pin_failures_lock:
         attempts = [stamp for stamp in _pin_failures.get(key, []) if now - stamp < PIN_WINDOW_SECONDS]
         attempts.append(now)
         _pin_failures[key] = attempts
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").split(",", 1)[0].strip()
+    return forwarded or (request.client.host if request.client else "unknown")
 
 
 def grant_pin_access(event: Event, request: Request, response: Response, pin: str) -> bool:

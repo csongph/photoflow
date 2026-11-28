@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import hmac
 import logging
 import os
 from pathlib import Path
@@ -14,6 +15,15 @@ from ..database import SessionLocal
 from ..models import Event, Photo, Setting
 
 log = logging.getLogger("photoflow")
+
+
+def _gallery_pin_hash(pin: str) -> str:
+    if not pin:
+        return ""
+    pepper = os.getenv("GALLERY_PIN_PEPPER", "").encode("utf-8")
+    if pepper:
+        return "hmac256$" + hmac.new(pepper, pin.encode("utf-8"), hashlib.sha256).hexdigest()
+    return hashlib.sha256(pin.encode("utf-8")).hexdigest()
 
 
 class CloudSyncError(RuntimeError):
@@ -49,7 +59,7 @@ def event_payload(event: Event) -> dict[str, Any]:
     pin = str(gallery_settings.pop("optional_pin", "") or "").strip()
     for key in ("sponsor_name", "sponsor_logo", "sponsor_hashtag", "sponsor_promo", "sponsor_promo_link"):
         gallery_settings.pop(key, None)
-    gallery_settings["pin_hash"] = hashlib.sha256(pin.encode("utf-8")).hexdigest() if pin else ""
+    gallery_settings["pin_hash"] = _gallery_pin_hash(pin)
     photo_strip = gallery_settings.get("photo_strip") if isinstance(gallery_settings.get("photo_strip"), dict) else {}
     gallery_settings["photo_strip_enabled"] = bool(photo_strip.get("enabled"))
     gallery_settings["photo_strip_config_json"] = json.dumps(photo_strip, ensure_ascii=False, separators=(",", ":"))

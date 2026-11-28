@@ -105,7 +105,7 @@ def has_gallery_access(event: Event, request: Request) -> bool:
 
 
 def check_pin_rate(request: Request, public_id: str) -> int:
-    key = (request.client.host if request.client else "unknown", public_id)
+    key = (_client_ip(request), public_id)
     now = time.monotonic()
     with _pin_failures_lock:
         attempts = [stamp for stamp in _pin_failures.get(key, []) if now - stamp < PIN_WINDOW_SECONDS]
@@ -114,12 +114,17 @@ def check_pin_rate(request: Request, public_id: str) -> int:
 
 
 def record_pin_failure(request: Request, public_id: str) -> None:
-    key = (request.client.host if request.client else "unknown", public_id)
+    key = (_client_ip(request), public_id)
     now = time.monotonic()
     with _pin_failures_lock:
         attempts = [stamp for stamp in _pin_failures.get(key, []) if now - stamp < PIN_WINDOW_SECONDS]
         attempts.append(now)
         _pin_failures[key] = attempts
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").split(",", 1)[0].strip()
+    return forwarded or (request.client.host if request.client else "unknown")
 
 
 def grant_pin_access(event: Event, request: Request, response: Response, pin: str) -> bool:

@@ -48,6 +48,19 @@ def test_google_token_encryption_round_trip_and_legacy_read(monkeypatch):
     assert decrypt_token("legacy-token") == "legacy-token"
 
 
+def test_gallery_pin_rate_limits_are_scoped_to_each_client_ip():
+    from local.app.routers.gallery import _pin_failures, check_pin_rate, record_pin_failure
+    client = lambda ip: __import__("starlette.requests", fromlist=["Request"]).Request({
+        "type": "http", "method": "POST", "path": "/unlock", "headers": [(b"x-forwarded-for", ip.encode())],
+        "query_string": b"", "server": ("localhost", 80), "client": ("127.0.0.1", 1), "scheme": "http",
+    })
+    _pin_failures.clear()
+    for _ in range(8):
+        record_pin_failure(client("198.51.100.1"), "event")
+    assert check_pin_rate(client("198.51.100.1"), "event") > 0
+    assert check_pin_rate(client("198.51.100.2"), "event") == 0
+
+
 def test_file_stability_and_checksum(tmp_path: Path):
     path = tmp_path / "a.jpg"
     Image.new("RGB", (20, 20), "white").save(path)

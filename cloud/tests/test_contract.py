@@ -51,6 +51,13 @@ def test_cloud_gallery_pin_is_hashed_and_checked():
     assert not pin_ok(event, "000000")
 
 
+def test_cloud_gallery_accepts_peppered_pin_hash(monkeypatch):
+    monkeypatch.setenv("GALLERY_PIN_PEPPER", "shared-long-secret")
+    event = Event(public_id="public-id", name="Pinned", pin_hash=pin_hash("123456"))
+    assert pin_ok(event, "123456")
+    assert not pin_ok(event, "654321")
+
+
 def test_cloud_gallery_cookie_uses_root_path_and_changes_with_pin():
     event = Event(public_id="public-id", name="Pinned", pin_hash=pin_hash("123456"))
     token = pin_cookie_value(event.public_id, event.pin_hash)
