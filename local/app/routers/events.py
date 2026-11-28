@@ -201,7 +201,15 @@ def event_preflight(db: Session, event: Event) -> dict:
 
     public_url = gallery_url(db, event.public_id)
     local_only = "127.0.0.1" in public_url or "localhost" in public_url
-    checks.append({"key": "public_gallery_url", "ok": not local_only, "required": True, "message": public_url})
+    checks.append({
+        "key": "public_gallery_url",
+        "ok": not local_only,
+        "required": True,
+        "message": public_url if not local_only else (
+            "ลิงก์แกลเลอรีชี้ไป localhost ซึ่งแขกเปิดจากอุปกรณ์อื่นไม่ได้; "
+            "ตั้ง PUBLIC_GALLERY_BASE_URL ในไฟล์ .env เป็น URL สาธารณะของ Gallery แล้ว restart แอป"
+        ),
+    })
 
     frame_settings = gallery_settings(event)
     if frame_settings.get("photobooth_frame_enabled"):

@@ -18,7 +18,7 @@ from local.app.main import media
 from local.app.processing.pipeline import process_photo
 from local.app.queue.worker import JobWorker, recover_jobs
 from local.app.queue.worker import drive_filename
-from local.app.routers.events import delete_event, import_cloud_events, import_finished_photos, pause_publishing, reprocess_photos, retry_failed_job
+from local.app.routers.events import delete_event, event_preflight, import_cloud_events, import_finished_photos, pause_publishing, reprocess_photos, retry_failed_job
 from local.app.routers.events import event_gallery_photos, publish_photo, update_photo_visibility
 from local.app.routers.gallery import pin_ok
 from local.app.routers.gallery import photos as gallery_photos
@@ -910,6 +910,18 @@ def test_retry_running_job_returns_conflict(tmp_path: Path):
             retry_failed_job(event.id, job.id, db=db)
         assert exc.value.status_code == 409
         assert job.state == "PROCESSING"
+
+
+def test_preflight_explains_how_to_fix_localhost_gallery_url(tmp_path: Path, monkeypatch):
+    reset_db()
+    event = make_event(tmp_path)
+    monkeypatch.setattr("local.app.routers.events.gallery_url", lambda _db, _public_id: "http://127.0.0.1:8000/gallery/test")
+    with SessionLocal() as db:
+        result = event_preflight(db, db.get(Event, event.id))
+    check = next(check for check in result["checks"] if check["key"] == "public_gallery_url")
+    assert not check["ok"]
+    assert "PUBLIC_GALLERY_BASE_URL" in check["message"]
+    assert ".env" in check["message"]
 
 
 def test_permanently_failed_upload_job_marks_upload_failed(tmp_path: Path):
