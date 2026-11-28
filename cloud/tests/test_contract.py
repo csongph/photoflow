@@ -73,3 +73,10 @@ def test_cloud_sync_fails_closed_without_token(monkeypatch):
         require_sync_token("")
 
     assert exc.value.status_code == 503
+
+
+def test_cloud_sync_rejects_non_ascii_token_as_401(monkeypatch):
+    monkeypatch.setenv("CLOUD_SYNC_TOKEN", "valid-token")
+    with pytest.raises(HTTPException) as exc:
+        require_sync_token("Bearer トークン")
+    assert exc.value.status_code == 401

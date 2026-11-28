@@ -97,7 +97,7 @@ class JobWorker:
         self.threads: list[threading.Thread] = []
         self._claim_lock = threading.Lock()
         self._cloud_poll_thread: threading.Thread | None = None
-        self._last_cloud_poll = 0.0
+        self._last_cloud_poll = float("-inf")
 
     def start(self) -> None:
         if self.threads:

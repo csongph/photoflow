@@ -81,7 +81,11 @@ def require_sync_token(authorization: str = Header("")) -> None:
     expected = os.getenv("CLOUD_SYNC_TOKEN", "").strip()
     if not expected:
         raise HTTPException(503, "Cloud sync token is not configured")
-    if not hmac.compare_digest(authorization, f"Bearer {expected}"):
+    try:
+        authorized = hmac.compare_digest(authorization.encode("utf-8"), f"Bearer {expected}".encode("utf-8"))
+    except UnicodeEncodeError:
+        authorized = False
+    if not authorized:
         raise HTTPException(401, "Invalid sync token")
 
 
