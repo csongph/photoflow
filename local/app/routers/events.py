@@ -62,7 +62,7 @@ def enqueue_reprocess_job(db: Session, event_id: str, photo_id: str, priority: i
         Job.photo_id == photo_id,
         Job.type == "PROCESS_PHOTO",
         Job.state.in_(["QUEUED", "RETRYING"]),
-    ).update({Job.state: "FAILED", Job.error: "Superseded by a newer reprocess request"}, synchronize_session=False)
+    ).update({Job.state: "CANCELLED", Job.error: "Superseded by a newer reprocess request"}, synchronize_session=False)
     db.add(Job(event_id=event_id, photo_id=photo_id, type="PROCESS_PHOTO", priority=priority))
 
 
@@ -1119,10 +1119,8 @@ def reprocess_photo(event_id: str, photo_id: str, db: Session = Depends(get_db))
     photo = ensure_photo(event_id, photo_id, db)
     if not photo.original_path or not Path(photo.original_path).exists():
         raise HTTPException(400, "Original file is missing")
-    photo.status = "QUEUED"
     photo.error = ""
-    photo.published = False
-    enqueue_reprocess_job(db, event.id, photo.id, priority=10)
+    enqueue_reprocess_job(db, event.id, photo.id, priority=40)
     db.commit()
     return {"ok": True, "photo_id": photo.id}
 
@@ -1137,14 +1135,12 @@ def reprocess_photos(event_id: str, db: Session = Depends(get_db)):
     for photo in photos:
         if not photo.original_path or not Path(photo.original_path).exists():
             continue
-        photo.status = "QUEUED"
         photo.error = ""
-        photo.published = False
         for upload in db.query(Upload).filter(Upload.photo_id == photo.id, Upload.variant.in_(["finished", "preview", "thumbnail"])).all():
             upload.state = "QUEUED"
             upload.object_id = ""
             upload.error = ""
-        enqueue_reprocess_job(db, event.id, photo.id, priority=15)
+        enqueue_reprocess_job(db, event.id, photo.id, priority=40)
         count += 1
     db.commit()
     return {"ok": True, "queued": count}
@@ -1201,6 +1197,8 @@ def retry_failed_job(event_id: str, job_id: str, db: Session = Depends(get_db)):
     job = db.get(Job, job_id)
     if not job or job.event_id != event_id:
         raise HTTPException(404, "Job not found")
+    if job.state != "FAILED":
+        raise HTTPException(409, "Only failed jobs can be retried")
     job.state = "RETRYING"
     job.error = ""
     job.attempts = 0

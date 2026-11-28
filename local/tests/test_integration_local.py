@@ -414,7 +414,7 @@ def test_reprocess_photos_requeues_uploaded_finished_variant(tmp_path: Path):
         db.refresh(photo)
         db.refresh(upload)
         assert result["queued"] == 1
-        assert photo.published is False
+        assert photo.published is True
         assert upload.state == "QUEUED"
         assert upload.object_id == ""
 
@@ -897,6 +897,19 @@ def test_retry_failed_job_resets_attempt_budget(tmp_path: Path):
         assert job.state == "RETRYING"
         assert job.attempts == 0
         assert job.error == ""
+
+
+def test_retry_running_job_returns_conflict(tmp_path: Path):
+    reset_db()
+    event = make_event(tmp_path)
+    with SessionLocal() as db:
+        job = Job(event_id=event.id, type="SYNC_EVENT", state="PROCESSING")
+        db.add(job)
+        db.commit()
+        with pytest.raises(HTTPException) as exc:
+            retry_failed_job(event.id, job.id, db=db)
+        assert exc.value.status_code == 409
+        assert job.state == "PROCESSING"
 
 
 def test_permanently_failed_upload_job_marks_upload_failed(tmp_path: Path):
