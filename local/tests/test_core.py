@@ -42,6 +42,20 @@ def test_image_open_and_resize(tmp_path: Path):
     assert max(small.size) == 400
 
 
+def test_image_pipeline_handles_cmyk_tiff_alpha_and_extreme_aspect(tmp_path: Path):
+    cmyk = tmp_path / "print.tiff"
+    Image.new("CMYK", (32, 24), (0, 80, 180, 20)).save(cmyk)
+    assert open_source_image(cmyk).mode == "RGB"
+    sixteen_bit = tmp_path / "sixteen.tiff"
+    Image.new("I;16", (8, 8), 30000).save(sixteen_bit)
+    assert open_source_image(sixteen_bit).mode == "RGB"
+    alpha = tmp_path / "alpha.png"
+    Image.new("RGBA", (10, 10), (255, 0, 0, 0)).save(alpha)
+    assert open_source_image(alpha).getpixel((0, 0)) == (0, 0, 0)
+    extreme = fit_long_edge(Image.new("RGB", (5000, 1), "white"), 1)
+    assert extreme.size == (1, 1)
+
+
 def test_atomic_processing_does_not_modify_original(tmp_path: Path):
     original = tmp_path / "ORIGINAL" / "photo.jpg"
     finished = tmp_path / "FINISHED" / "photo.jpg"
