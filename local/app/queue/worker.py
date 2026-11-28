@@ -22,6 +22,55 @@ log = logging.getLogger("photoflow")
 REQUIRED_GALLERY_UPLOADS = {"finished", "preview", "thumbnail"}
 
 
+class PublishDeferred(RuntimeError):
+    """A publish job is waiting for an event or its Drive uploads."""
+
+
+def required_uploads_done(db, photo_id: str) -> bool:
+    uploaded = {
+        upload.variant
+        for upload in db.query(Upload).filter(
+            Upload.photo_id == photo_id,
+            Upload.variant.in_(REQUIRED_GALLERY_UPLOADS),
+            Upload.state == "UPLOADED",
+            Upload.object_id != "",
+        )
+    }
+    return REQUIRED_GALLERY_UPLOADS.issubset(uploaded)
+
+
+def recover_publish_jobs(db, event_id: str | None = None) -> None:
+    query = db.query(Photo).filter(
+        Photo.published.is_(False),
+        Photo.hidden.is_(False),
+        Photo.status.in_(("PROCESSED", "AWAITING_REVIEW")),
+        Photo.finished_path != "",
+    )
+    if event_id:
+        query = query.filter(Photo.event_id == event_id)
+    for photo in query.all():
+        event = db.get(Event, photo.event_id)
+        if not event or event.publishing_paused or not auto_publish_enabled(event):
+            continue
+        if drive_required(event) and not required_uploads_done(db, photo.id):
+            continue
+        pending = db.query(Job).filter(
+            Job.event_id == event.id,
+            Job.photo_id == photo.id,
+            Job.type == "PUBLISH_PHOTO",
+            Job.state.in_(("QUEUED", "RETRYING", "PROCESSING")),
+        ).first()
+        if pending:
+            if pending.state != "PROCESSING":
+                pending.state = "QUEUED"
+                pending.attempts = 0
+                pending.error = ""
+                pending.available_at = datetime.utcnow()
+        else:
+            db.add(Job(event_id=event.id, photo_id=photo.id, type="PUBLISH_PHOTO", priority=70))
+    db.commit()
+
+
 def drive_required(event: Event) -> bool:
     try:
         drive = json.loads(event.drive_json or "{}")
@@ -63,26 +112,7 @@ class JobWorker:
 
     def _recover_publish_jobs(self) -> None:
         with SessionLocal() as db:
-            photos = db.query(Photo).filter(
-                Photo.published == False,
-                Photo.hidden == False,
-                Photo.status.in_(["PROCESSED", "AWAITING_REVIEW"]),
-                Photo.finished_path != "",
-            ).all()
-            for photo in photos:
-                event = db.get(Event, photo.event_id)
-                if not event or event.publishing_paused or not auto_publish_enabled(event):
-                    continue
-                if drive_required(event) and not self._required_uploads_done(db, photo.id):
-                    continue
-                pending = db.query(Job).filter(
-                    Job.photo_id == photo.id,
-                    Job.type == "PUBLISH_PHOTO",
-                    Job.state.in_(["QUEUED", "RETRYING", "PROCESSING"]),
-                ).first()
-                if not pending:
-                    db.add(Job(event_id=event.id, photo_id=photo.id, type="PUBLISH_PHOTO", priority=70))
-            db.commit()
+            recover_publish_jobs(db)
 
     def stop(self) -> None:
         self.stop_event.set()
@@ -264,6 +294,15 @@ class JobWorker:
                     self._sync_photo(db, job)
                 job.state = "PROCESSED"
                 db.commit()
+            except PublishDeferred as exc:
+                db.rollback()
+                current_job = db.get(Job, job_id)
+                if current_job is not None:
+                    current_job.state = "RETRYING"
+                    current_job.attempts = max(0, current_job.attempts - 1)
+                    current_job.available_at = datetime.utcnow() + timedelta(seconds=30)
+                    current_job.error = str(exc)[:2000]
+                    db.commit()
             except Exception as exc:
                 log.exception("Job failed: %s", job_id)
                 db.rollback()
@@ -384,15 +423,9 @@ class JobWorker:
         if not event or not photo:
             return
         if drive_required(event) and not self._required_uploads_done(db, photo.id):
-            job.state = "RETRYING"
-            job.available_at = datetime.utcnow() + timedelta(seconds=20)
-            db.commit()
-            raise RuntimeError("Waiting for Google Drive uploads before publishing")
+            raise PublishDeferred("Waiting for Google Drive uploads before publishing")
         if event.publishing_paused:
-            job.state = "RETRYING"
-            job.available_at = datetime.utcnow() + timedelta(seconds=15)
-            db.commit()
-            raise RuntimeError("Publishing is paused")
+            raise PublishDeferred("Publishing is paused")
         if not auto_publish_enabled(event):
             photo.status = "AWAITING_REVIEW"
             db.commit()
@@ -429,16 +462,7 @@ class JobWorker:
             sync_photo(event, photo, strict=cloud_sync_enabled())
 
     def _required_uploads_done(self, db, photo_id: str) -> bool:
-        uploaded = {
-            upload.variant
-            for upload in db.query(Upload).filter(
-                Upload.photo_id == photo_id,
-                Upload.variant.in_(REQUIRED_GALLERY_UPLOADS),
-                Upload.state == "UPLOADED",
-                Upload.object_id != "",
-            )
-        }
-        return REQUIRED_GALLERY_UPLOADS.issubset(uploaded)
+        return required_uploads_done(db, photo_id)
 
     def _fail_or_retry(self, db, job: Job, error: str) -> None:
         job.error = error[:2000]

@@ -21,6 +21,7 @@ from ..database import get_db
 from ..models import Event, Job, Photo, Setting, Upload
 from ..schemas.local import EventCreate, EventOut
 from ..security import COOKIE_NAME, auth_enabled, valid_session
+from ..queue.worker import recover_publish_jobs
 from ..sync.cloud import CloudSyncError, delete_cloud_event, enabled as cloud_sync_enabled
 from ..utils.files import atomic_json, safe_slug, sha256_file
 from ..utils.local_paths import ensure_event_root
@@ -842,6 +843,8 @@ def pause_publishing(event_id: str, db: Session = Depends(get_db)):
         raise HTTPException(404, "Event not found")
     event.publishing_paused = not event.publishing_paused
     db.commit()
+    if not event.publishing_paused:
+        recover_publish_jobs(db, event.id)
     return {"paused": event.publishing_paused}
 
 

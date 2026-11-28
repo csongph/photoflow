@@ -14,7 +14,7 @@ from local.app.models import Event, Job, Photo, Setting, Upload
 from local.app.processing.pipeline import process_photo
 from local.app.queue.worker import JobWorker, recover_jobs
 from local.app.queue.worker import drive_filename
-from local.app.routers.events import delete_event, import_cloud_events, import_finished_photos, reprocess_photos, retry_failed_job
+from local.app.routers.events import delete_event, import_cloud_events, import_finished_photos, pause_publishing, reprocess_photos, retry_failed_job
 from local.app.routers.events import event_gallery_photos, publish_photo, update_photo_visibility
 from local.app.routers.gallery import pin_ok
 from local.app.routers.gallery import photos as gallery_photos
@@ -231,6 +231,87 @@ def test_all_gallery_variant_uploads_are_required_for_manual_publish(tmp_path: P
         from local.app.routers.events import required_uploads_done
 
         assert required_uploads_done(db, photo.id) is True
+
+
+def test_paused_publish_retries_do_not_exhaust_attempts_and_resume(monkeypatch, tmp_path: Path):
+    reset_db()
+    event = make_event(tmp_path)
+    worker = JobWorker(1)
+    monkeypatch.setattr("local.app.queue.worker.cloud_sync_enabled", lambda: False)
+    monkeypatch.setattr("local.app.queue.worker.sync_photo", lambda *_args, **_kwargs: None)
+    with SessionLocal() as db:
+        event = db.get(Event, event.id)
+        event.drive_json = json.dumps({"upload_finished_photos": True})
+        event.publishing_paused = True
+        photo = Photo(
+            event_id=event.id,
+            capture_id="paused-publish",
+            filename="paused.jpg",
+            checksum="paused-publish-checksum",
+            status="PROCESSED",
+            finished_path=str(tmp_path / "FINISHED" / "paused.jpg"),
+        )
+        db.add(photo)
+        db.flush()
+        job = Job(event_id=event.id, photo_id=photo.id, type="PUBLISH_PHOTO")
+        db.add(job)
+        db.commit()
+        event_id, job_id, photo_id = event.id, job.id, photo.id
+
+    for _ in range(10):
+        with SessionLocal() as db:
+            job = db.get(Job, job_id)
+            job.available_at = datetime.utcnow() - timedelta(seconds=1)
+            db.commit()
+        assert worker._handle_one()
+        with SessionLocal() as db:
+            job = db.get(Job, job_id)
+            assert job.state == "RETRYING"
+            assert job.attempts == 0
+
+    with SessionLocal() as db:
+        for variant in ("finished", "preview", "thumbnail"):
+            db.add(Upload(event_id=event_id, photo_id=photo_id, variant=variant, local_path="", state="UPLOADED", object_id=f"drive-{variant}"))
+        db.commit()
+        assert pause_publishing(event_id, db) == {"paused": False}
+        job = db.get(Job, job_id)
+        assert job.state == "QUEUED"
+        assert job.attempts == 0
+
+    assert worker._handle_one()
+    with SessionLocal() as db:
+        assert db.get(Photo, photo_id).published is True
+        assert db.get(Job, job_id).state == "PROCESSED"
+
+
+def test_real_publish_error_still_fails_after_max_attempts(monkeypatch, tmp_path: Path):
+    reset_db()
+    event = make_event(tmp_path)
+    worker = JobWorker(1)
+    monkeypatch.setattr("local.app.queue.worker.cloud_sync_enabled", lambda: False)
+    monkeypatch.setattr("local.app.queue.worker.sync_photo", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("Drive unavailable")))
+    with SessionLocal() as db:
+        event = db.get(Event, event.id)
+        photo = Photo(event_id=event.id, capture_id="publish-error", filename="error.jpg", checksum="publish-error-checksum", status="PROCESSED", finished_path="finished.jpg")
+        db.add(photo)
+        db.flush()
+        job = Job(event_id=event.id, photo_id=photo.id, type="PUBLISH_PHOTO", max_attempts=5)
+        db.add(job)
+        db.commit()
+        job_id = job.id
+
+    for attempt in range(5):
+        if attempt:
+            with SessionLocal() as db:
+                job = db.get(Job, job_id)
+                job.available_at = datetime.utcnow() - timedelta(seconds=1)
+                db.commit()
+        assert worker._handle_one()
+
+    with SessionLocal() as db:
+        job = db.get(Job, job_id)
+        assert job.state == "FAILED"
+        assert job.attempts == 5
 
 
 def test_worker_recovers_uploaded_photo_for_auto_publish(tmp_path: Path):
@@ -463,8 +544,8 @@ def test_kiosk_gallery_endpoint_only_returns_visible_published_photos(tmp_path: 
     event = make_event(tmp_path)
     preview = Path(event.root_path) / "PREVIEWS" / "shown.jpg"
     hidden_preview = Path(event.root_path) / "PREVIEWS" / "hidden.jpg"
-    for path in (preview, hidden_preview):
-        Image.new("RGB", (120, 80), "green").save(path, "JPEG")
+    Image.new("RGB", (120, 80), "green").save(preview, "JPEG")
+    Image.new("RGB", (120, 80), "red").save(hidden_preview, "JPEG")
     with SessionLocal() as db:
         visible = Photo(event_id=event.id, capture_id="shown", filename="shown.jpg", preview_path=str(preview), checksum=sha256_file(preview), file_size=preview.stat().st_size, status="PUBLISHED", published=True)
         hidden = Photo(event_id=event.id, capture_id="hidden", filename="hidden.jpg", preview_path=str(hidden_preview), checksum=sha256_file(hidden_preview), file_size=hidden_preview.stat().st_size, status="HIDDEN", published=True, hidden=True)
