@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import os
+import secrets
 import time
 from collections import defaultdict, deque
 from threading import Lock
@@ -19,6 +20,7 @@ _login_attempts: dict[str, deque[float]] = defaultdict(deque)
 _login_attempts_lock = Lock()
 LOGIN_WINDOW_SECONDS = 300
 LOGIN_MAX_ATTEMPTS = 8
+_PROCESS_SESSION_SECRET = secrets.token_bytes(32)
 
 
 def admin_password() -> str:
@@ -30,8 +32,10 @@ def auth_enabled() -> bool:
 
 
 def _secret() -> bytes:
-    material = os.getenv("ADMIN_SESSION_SECRET", "") or os.getenv("JWT_SECRET_KEY", "") or admin_password()
-    return hashlib.sha256(material.encode("utf-8")).digest()
+    material = os.getenv("ADMIN_SESSION_SECRET", "").strip()
+    if material:
+        return hashlib.sha256(material.encode("utf-8")).digest()
+    return _PROCESS_SESSION_SECRET
 
 
 def _sign(value: str) -> str:

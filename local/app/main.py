@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import mimetypes
+import re
 import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -16,7 +17,7 @@ from .database import SessionLocal, init_db
 from .models import Event, Photo
 from .queue.worker import JobWorker, recover_jobs
 from .routers import dashboard, diagnostics, events, gallery, google, settings as settings_router
-from .security import auth_enabled, login, login_page, logout, require_admin, valid_session, COOKIE_NAME
+from .security import admin_password, auth_enabled, login, login_page, logout, require_admin, valid_session, COOKIE_NAME
 from .utils.logging import configure_logging
 from .watcher.service import watcher_manager
 
@@ -27,6 +28,12 @@ worker = JobWorker(settings.max_workers)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    host = settings.local_host.strip().lower()
+    if host not in {"127.0.0.1", "localhost", "::1"} and not auth_enabled():
+        raise RuntimeError("การเปิดใช้งานผ่านเครือข่ายต้องตั้ง ADMIN_PIN ในไฟล์ .env ก่อน")
+    pin = admin_password()
+    if pin and not (re.fullmatch(r"\d{6,}", pin) or len(pin) >= 8):
+        raise RuntimeError("ADMIN_PIN ต้องเป็นตัวเลขอย่างน้อย 6 หลัก หรือรหัสผ่านอย่างน้อย 8 ตัวอักษร")
     init_db()
     with SessionLocal() as db:
         recover_jobs()

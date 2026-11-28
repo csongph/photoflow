@@ -18,9 +18,19 @@ if (!(Test-Path -LiteralPath $envFile)) {
 } else { Write-Host "[OK] .env found" -ForegroundColor Green }
 
 $port = 8000
+$localHost = "127.0.0.1"
+$adminPin = ""
+$hostLine = Get-Content -LiteralPath $envFile | Where-Object { $_ -match '^\s*LOCAL_HOST\s*=' } | Select-Object -First 1
+if ($hostLine -and $hostLine -match '^\s*LOCAL_HOST\s*=\s*(.*?)\s*$') { $localHost = $Matches[1].Trim('"').Trim("'") }
+$pinLine = Get-Content -LiteralPath $envFile | Where-Object { $_ -match '^\s*ADMIN_PIN\s*=' } | Select-Object -First 1
+if ($pinLine -and $pinLine -match '^\s*ADMIN_PIN\s*=\s*(.*?)\s*$') { $adminPin = $Matches[1].Trim('"').Trim("'") }
 $portLine = Get-Content -LiteralPath $envFile | Where-Object { $_ -match '^\s*LOCAL_PORT\s*=' } | Select-Object -First 1
 if ($portLine -and $portLine -match '^\s*LOCAL_PORT\s*=\s*(\d+)') { $port = [int]$Matches[1] }
 if ($port -lt 1 -or $port -gt 65535) { Stop-WithError "LOCAL_PORT must be between 1 and 65535" }
+if ($localHost -eq "0.0.0.0" -and [string]::IsNullOrWhiteSpace($adminPin)) {
+  Stop-WithError "ตั้ง LOCAL_HOST=0.0.0.0 ต้องกำหนด ADMIN_PIN ในไฟล์ .env ก่อน เพื่อป้องกันการเข้าถึงแผงควบคุมโดยไม่ได้รับอนุญาต"
+}
+if ([string]::IsNullOrWhiteSpace($localHost)) { $localHost = "127.0.0.1" }
 Write-Host "[OK] Port configured: $port" -ForegroundColor Green
 
 $python = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -99,7 +109,7 @@ if (!$cloudLine -or $cloudLine -match '^\s*CLOUD_API_URL\s*=\s*$') {
   }
 }
 
-Write-Host "Starting MomentLink at http://127.0.0.1:$port/setup" -ForegroundColor Cyan
+Write-Host "Starting MomentLink at http://127.0.0.1:$port/setup (bind: $localHost)" -ForegroundColor Cyan
 Start-Process "http://127.0.0.1:$port/setup"
-& $python -m uvicorn local.app.main:app --host 0.0.0.0 --port $port
+& $python -m uvicorn local.app.main:app --host $localHost --port $port
 if ($LASTEXITCODE -ne 0) { Stop-WithError "Uvicorn exited with code $LASTEXITCODE" }
