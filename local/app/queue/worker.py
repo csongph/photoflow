@@ -471,6 +471,15 @@ class JobWorker:
             job.available_at = datetime.utcnow() + timedelta(seconds=min(1800, 2 ** job.attempts))
         else:
             job.state = "FAILED"
+            if job.type == "UPLOAD_VARIANT":
+                try:
+                    upload_id = json.loads(job.payload_json or "{}").get("upload_id")
+                except (TypeError, json.JSONDecodeError):
+                    upload_id = None
+                upload = db.get(Upload, upload_id) if upload_id else None
+                if upload:
+                    upload.state = "FAILED"
+                    upload.error = error[:2000]
             photo = db.get(Photo, job.photo_id) if job.photo_id else None
             if photo and not photo.finished_path:
                 photo.status = "FAILED"

@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import threading
+import time
 from pathlib import Path
 from typing import Protocol
 
@@ -15,6 +17,10 @@ AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files"
 DRIVE_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink,webContentLink"
 DRIVE_PERMISSIONS_URL = "https://www.googleapis.com/drive/v3/files/{file_id}/permissions"
+_folder_cache: dict[tuple[str | None, str], str] = {}
+_folder_cache_lock = threading.Lock()
+_token_cache: dict[str, tuple[str, float]] = {}
+_token_cache_lock = threading.Lock()
 
 
 class GoogleAuthorizationExpired(RuntimeError):
@@ -46,6 +52,11 @@ class GoogleDriveProvider:
             raise RuntimeError("Google Drive OAuth credentials are not configured")
         if not self.refresh_token:
             raise RuntimeError("Google Drive is not connected")
+        cache_key = f"{self.client_id}:{self.refresh_token}"
+        with _token_cache_lock:
+            cached = _token_cache.get(cache_key)
+            if cached and cached[1] > time.monotonic():
+                return cached[0]
         with httpx.Client(timeout=30) as client:
             response = client.post(
                 TOKEN_URL,
@@ -64,11 +75,22 @@ class GoogleDriveProvider:
             if error_code == "invalid_grant":
                 raise GoogleAuthorizationExpired("Google Drive authorization expired; reconnect Google Drive")
             raise RuntimeError(f"Google token refresh failed: {response.text[:500]}")
-        return response.json()["access_token"]
+        body = response.json()
+        token = body["access_token"]
+        expires_in = max(0, int(body.get("expires_in", 3600)) - 60)
+        with _token_cache_lock:
+            _token_cache[cache_key] = (token, time.monotonic() + expires_in)
+        return token
 
     def ensure_folder(self, access_token: str, name: str, parent_id: str | None = None) -> str:
-        safe_name = name.replace("'", "").strip()[:120] or "CS.BXXM Studio"
-        query = f"name = '{safe_name}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+        safe_name = name.strip()[:120] or "CS.BXXM Studio"
+        cache_key = (parent_id, safe_name)
+        with _folder_cache_lock:
+            cached_id = _folder_cache.get(cache_key)
+        if cached_id:
+            return cached_id
+        escaped_name = safe_name.replace("\\", "\\\\").replace("'", "\\'")
+        query = f"name = '{escaped_name}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
         if parent_id:
             query += f" and '{parent_id}' in parents"
         headers = {"Authorization": f"Bearer {access_token}"}
@@ -78,14 +100,20 @@ class GoogleDriveProvider:
                 raise RuntimeError(f"Google Drive folder search failed: {search.text[:500]}")
             files = search.json().get("files", [])
             if files:
-                return files[0]["id"]
+                folder_id = files[0]["id"]
+                with _folder_cache_lock:
+                    _folder_cache[cache_key] = folder_id
+                return folder_id
             metadata = {"name": safe_name, "mimeType": "application/vnd.google-apps.folder"}
             if parent_id:
                 metadata["parents"] = [parent_id]
             created = client.post(DRIVE_FILES_URL, headers={**headers, "Content-Type": "application/json"}, json=metadata, params={"fields": "id"})
             if created.status_code >= 400:
                 raise RuntimeError(f"Google Drive folder create failed: {created.text[:500]}")
-            return created.json()["id"]
+            folder_id = created.json()["id"]
+            with _folder_cache_lock:
+                _folder_cache[cache_key] = folder_id
+            return folder_id
 
     def upload_file(self, local_path: Path, remote_key: str, mime_type: str) -> dict:
         access_token = self.access_token()
@@ -98,19 +126,27 @@ class GoogleDriveProvider:
         mime_type = mime_type or mimetypes.guess_type(local_path.name)[0] or "application/octet-stream"
         metadata = {"name": filename, "parents": [parent_id], "mimeType": mime_type}
         boundary = "photoflow_upload_boundary"
-        body = (
+        prefix = (
             f"--{boundary}\r\n"
             "Content-Type: application/json; charset=UTF-8\r\n\r\n"
             f"{json.dumps(metadata)}\r\n"
             f"--{boundary}\r\n"
             f"Content-Type: {mime_type}\r\n\r\n"
-        ).encode("utf-8") + local_path.read_bytes() + f"\r\n--{boundary}--\r\n".encode("utf-8")
+        ).encode("utf-8")
+        suffix = f"\r\n--{boundary}--\r\n".encode("utf-8")
+
+        def stream_body():
+            yield prefix
+            with local_path.open("rb") as source:
+                while chunk := source.read(1024 * 1024):
+                    yield chunk
+            yield suffix
         headers = {
             "Authorization": f"Bearer {access_token}",
             "Content-Type": f"multipart/related; boundary={boundary}",
         }
         with httpx.Client(timeout=120) as client:
-            response = client.post(DRIVE_UPLOAD_URL, headers=headers, content=body)
+            response = client.post(DRIVE_UPLOAD_URL, headers=headers, content=stream_body())
             if response.status_code >= 400:
                 raise RuntimeError(f"Google Drive upload failed: {response.text[:500]}")
             data = response.json()

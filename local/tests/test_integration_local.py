@@ -897,3 +897,24 @@ def test_retry_failed_job_resets_attempt_budget(tmp_path: Path):
         assert job.state == "RETRYING"
         assert job.attempts == 0
         assert job.error == ""
+
+
+def test_permanently_failed_upload_job_marks_upload_failed(tmp_path: Path):
+    reset_db()
+    event = make_event(tmp_path)
+    variant = Path(event.root_path) / "FINISHED" / "failed.jpg"
+    variant.write_bytes(b"image")
+    with SessionLocal() as db:
+        photo = Photo(event_id=event.id, capture_id="failed", filename="failed.jpg", checksum="f" * 64)
+        db.add(photo)
+        db.flush()
+        upload = Upload(event_id=event.id, photo_id=photo.id, variant="finished", local_path=str(variant))
+        db.add(upload)
+        db.flush()
+        job = Job(event_id=event.id, photo_id=photo.id, type="UPLOAD_VARIANT", state="PROCESSING", attempts=5, max_attempts=5, payload_json=json.dumps({"upload_id": upload.id}))
+        db.add(job)
+        db.commit()
+        JobWorker(1)._fail_or_retry(db, job, "permanent upload error")
+        db.refresh(upload)
+        assert upload.state == "FAILED"
+        assert upload.error == "permanent upload error"
