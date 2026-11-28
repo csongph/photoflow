@@ -108,7 +108,7 @@ def process_photo(db, event: Event, photo: Photo) -> None:
     img = apply_photobooth_frame(img, event)
 
     event_root = Path(event.root_path)
-    base = Path(photo.filename).stem
+    base = f"{Path(photo.filename).stem[:160]}_{photo.id[:8]}"
     finished = event_root / "FINISHED" / f"{base}.jpg"
     preview = event_root / "PREVIEWS" / f"{base}.jpg"
     thumb = event_root / "THUMBNAILS" / f"{base}.jpg"

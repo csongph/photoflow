@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image
 from PIL import ImageStat
@@ -9,7 +10,7 @@ from local.app.processing.corrections import apply_natural_corrections
 from local.app.processing.pipeline import apply_photobooth_frame, fit_long_edge, open_source_image, save_jpeg_atomic
 from local.app.models import Event
 from local.app.security import make_session, valid_session
-from local.app.utils.files import atomic_copy, safe_slug, sha256_file, unique_path, wait_until_stable
+from local.app.utils.files import atomic_copy, safe_slug, sanitize_filename, sha256_file, unique_path, wait_until_stable
 
 
 def test_safe_slug():
@@ -60,6 +61,23 @@ def test_unique_path_prevents_original_overwrite(tmp_path: Path):
     assert dest.name == "same_0001.jpg"
     assert sha256_file(first) == first_checksum
     assert sha256_file(dest) != first_checksum
+
+
+def test_atomic_copy_allocates_unique_names_under_concurrency(tmp_path: Path):
+    source = tmp_path / "source.jpg"
+    source.write_bytes(b"original bytes")
+    requested = tmp_path / "ORIGINAL" / "photo.jpg"
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        copies = list(pool.map(lambda _index: atomic_copy(source, requested), range(24)))
+    assert len(set(copies)) == 24
+    assert all(path.read_bytes() == b"original bytes" for path in copies)
+    assert source.read_bytes() == b"original bytes"
+
+
+def test_sanitize_filename_keeps_unicode_and_windows_safe_names():
+    assert sanitize_filename("งานรูป.jpg") == "งานรูป.jpg"
+    assert sanitize_filename("CON.txt") == "_CON.txt"
+    assert sanitize_filename("bad:name?.jpg") == "bad_name_.jpg"
 
 
 def test_processing_corrections_keep_color_and_change_tone():

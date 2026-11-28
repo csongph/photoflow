@@ -162,8 +162,7 @@ class IncomingHandler(FileSystemEventHandler):
             filename = sanitize_filename(path.name)
             capture_id = path.stem.lower()
             original_dir = Path(event.root_path) / "ORIGINAL"
-            original_path = unique_path(original_dir / filename)
-            atomic_copy(path, original_path)
+            original_path = atomic_copy(path, unique_path(original_dir / filename))
             filename = original_path.name
             photo = Photo(
                 event_id=event.id,

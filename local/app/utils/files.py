@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -23,9 +24,13 @@ def safe_slug(value: str) -> str:
 
 
 def sanitize_filename(value: str) -> str:
-    name = Path(value).name
-    name = re.sub(r"[^A-Za-z0-9._ -]+", "_", name)
-    return name[:180] or "photo"
+    name = str(value or "").replace("\\", "/").split("/")[-1]
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
+    name = name.rstrip(" .")[:180].rstrip(" .")
+    stem = name.split(".", 1)[0].upper()
+    if re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])", stem):
+        name = f"_{name}"
+    return name or "photo"
 
 
 def unique_path(path: Path) -> Path:
@@ -95,11 +100,22 @@ def wait_until_stable(path: Path, checks: int = 3, interval: float = 0.6, timeou
     return False
 
 
-def atomic_copy(src: Path, dest: Path) -> None:
+def atomic_copy(src: Path, dest: Path) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(dest.name + ".processing.tmp")
-    shutil.copy2(src, tmp)
-    os.replace(tmp, dest)
+    tmp = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        shutil.copy2(src, tmp)
+        stem = dest.stem[:150]
+        for index in range(10_000):
+            candidate = dest if index == 0 else dest.with_name(f"{stem}_{index:04d}{dest.suffix}")
+            try:
+                os.link(tmp, candidate)
+                return candidate
+            except FileExistsError:
+                continue
+        raise RuntimeError(f"Could not allocate a unique filename for {dest.name}")
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def atomic_json(path: Path, data: dict[str, Any]) -> None:
