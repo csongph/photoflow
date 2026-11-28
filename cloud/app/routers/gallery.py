@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import time
+import asyncio
 from datetime import timezone
 import tempfile
 from threading import Lock
@@ -28,6 +29,7 @@ PIN_TTL_SECONDS = 12 * 60 * 60
 PIN_ATTEMPTS = 8
 PIN_WINDOW_SECONDS = 300
 MAX_PHOTO_BYTES = 100 * 1024 * 1024
+DOWNLOAD_SEMAPHORE = asyncio.Semaphore(8)
 _pin_failures: dict[tuple[str, str], list[float]] = {}
 _pin_failures_lock = Lock()
 _COOKIE_SIGNING_SECRET = os.getenv("GALLERY_PIN_PEPPER", "").encode("utf-8") or secrets.token_bytes(32)
@@ -331,8 +333,8 @@ def photos(public_id: str, request: Request, page: int = 1, page_size: int = 60,
 
 @router.get("/{public_id}/photos/{photo_id}/download")
 async def download_photo(public_id: str, photo_id: str, request: Request, response: Response, db: Session = Depends(get_db)):
-    photo = (
-        db.query(Photo)
+    photo_row = (
+        db.query(Photo.event_id, Photo.filename)
         .join(Event, Event.id == Photo.event_id)
         .filter(
             Event.public_id == public_id,
@@ -342,20 +344,21 @@ async def download_photo(public_id: str, photo_id: str, request: Request, respon
         )
         .first()
     )
-    if not photo:
+    if not photo_row:
         raise HTTPException(404, "Photo not found")
-    event = db.get(Event, photo.event_id)
+    event_id, photo_filename = photo_row
+    event = db.get(Event, event_id)
     if not event:
         raise HTTPException(404, "Gallery not found")
     if not has_gallery_access(event, request):
         require_gallery_access(event)
-    settings = db.get(GallerySettings, photo.event_id)
+    settings = db.get(GallerySettings, event_id)
     if settings and not settings.enabled:
         raise HTTPException(404, "Gallery is closed")
     if settings and not settings.allow_download:
         raise HTTPException(403, "Downloads are disabled")
     variants = db.query(PhotoVariant).filter(
-        PhotoVariant.photo_id == photo.id,
+        PhotoVariant.photo_id == photo_id,
         PhotoVariant.kind.in_(["finished", "preview", "thumbnail"]),
     ).all()
     variants_by_kind = {row.kind: row for row in variants}
@@ -366,40 +369,44 @@ async def download_photo(public_id: str, photo_id: str, request: Request, respon
         selected = [variants_by_kind["finished"], *[variants_by_kind[kind] for kind in ("preview", "thumbnail") if kind in variants_by_kind]]
     else:
         selected = [variants_by_kind[kind] for kind in ("preview", "thumbnail") if kind in variants_by_kind]
-    download_variants = [variant for variant in selected if variant.storage_provider == "google_drive" and variant.storage_object_id]
+    download_variants = [variant.storage_object_id for variant in selected if variant.storage_provider == "google_drive" and variant.storage_object_id]
     if not selected or not download_variants:
         raise HTTPException(404, "No processed photo variant is available")
+
+    filename = str(photo_filename)
+    db.close()
 
     temp = tempfile.NamedTemporaryFile(prefix="momentlink-photo-", suffix=".jpg", delete=False)
     download_path = temp.name
     temp.close()
     try:
-        async with httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(60, connect=15)) as client:
-            download_ok = False
-            last_storage_status = 0
-            for variant in download_variants:
-                try:
-                    with open(download_path, "wb") as output:
-                        total_bytes = 0
-                        async with client.stream("GET", drive_download_url(variant.storage_object_id)) as upstream:
-                            last_storage_status = upstream.status_code
-                            if upstream.status_code >= 400 or upstream.headers.get("content-type", "").lower().startswith("text/html"):
-                                continue
-                            async for chunk in upstream.aiter_bytes(1024 * 1024):
-                                total_bytes += len(chunk)
-                                if total_bytes > MAX_PHOTO_BYTES:
-                                    raise HTTPException(413, "Photo exceeds the 100 MB download limit")
-                                output.write(chunk)
-                    with open(download_path, "rb") as downloaded_file:
-                        signature = downloaded_file.read(12)
+        async with DOWNLOAD_SEMAPHORE:
+            async with httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(60, connect=15)) as client:
+                download_ok = False
+                last_storage_status = 0
+                for storage_object_id in download_variants:
+                    try:
+                        with open(download_path, "wb") as output:
+                            total_bytes = 0
+                            async with client.stream("GET", drive_download_url(storage_object_id)) as upstream:
+                                last_storage_status = upstream.status_code
+                                if upstream.status_code >= 400 or upstream.headers.get("content-type", "").lower().startswith("text/html"):
+                                    continue
+                                async for chunk in upstream.aiter_bytes(1024 * 1024):
+                                    total_bytes += len(chunk)
+                                    if total_bytes > MAX_PHOTO_BYTES:
+                                        raise HTTPException(413, "Photo exceeds the 100 MB download limit")
+                                    await asyncio.to_thread(output.write, chunk)
+                        with open(download_path, "rb") as downloaded_file:
+                            signature = await asyncio.to_thread(downloaded_file.read, 12)
                         if signature.startswith(b"\xff\xd8\xff") or signature[4:12] == b"ftypheic" or signature[4:12] == b"ftypheif":
                             download_ok = True
                             break
-                except httpx.HTTPError:
-                    continue
-            if not download_ok:
-                detail = f"File storage returned HTTP {last_storage_status}" if last_storage_status >= 400 else "Photo storage did not return a valid image"
-                raise HTTPException(502, detail)
+                    except httpx.HTTPError:
+                        continue
+                if not download_ok:
+                    detail = f"File storage returned HTTP {last_storage_status}" if last_storage_status >= 400 else "Photo storage did not return a valid image"
+                    raise HTTPException(502, detail)
     except HTTPException:
         if os.path.exists(download_path):
             os.unlink(download_path)
@@ -413,9 +420,9 @@ async def download_photo(public_id: str, photo_id: str, request: Request, respon
             os.unlink(download_path)
         raise
 
-    filename = quote(photo.filename, safe="")
-    ascii_filename = Path(photo.filename).name.encode("ascii", "ignore").decode("ascii") or "photoflow-photo.jpg"
-    headers = {"Content-Disposition": f'attachment; filename="{ascii_filename}"; filename*=UTF-8\'\'{filename}'}
+    encoded_filename = quote(filename, safe="")
+    ascii_filename = Path(filename).name.encode("ascii", "ignore").decode("ascii") or "photoflow-photo.jpg"
+    headers = {"Content-Disposition": f'attachment; filename="{ascii_filename}"; filename*=UTF-8\'\'{encoded_filename}'}
     return FileResponse(
         download_path,
         media_type="image/jpeg",
