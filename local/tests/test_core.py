@@ -9,12 +9,22 @@ from PIL import ImageStat
 from local.app.processing.corrections import apply_natural_corrections
 from local.app.processing.pipeline import apply_photobooth_frame, fit_long_edge, open_source_image, save_jpeg_atomic
 from local.app.models import Event
+from local.app.database import engine
 from local.app.security import make_session, valid_session
 from local.app.utils.files import atomic_copy, safe_slug, sanitize_filename, sha256_file, unique_path, wait_until_stable
 
 
 def test_safe_slug():
     assert safe_slug("Freshy 2026 !!") == "Freshy_2026"
+
+
+def test_sqlite_connections_use_wal_and_foreign_keys():
+    if engine.dialect.name != "sqlite":
+        return
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql("PRAGMA journal_mode").scalar().lower() == "wal"
+        assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
+        assert connection.exec_driver_sql("PRAGMA busy_timeout").scalar() >= 1000
 
 
 def test_file_stability_and_checksum(tmp_path: Path):
