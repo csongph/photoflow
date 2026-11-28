@@ -5,7 +5,17 @@
 
 const params = new URLSearchParams(location.search);
 const configuredApi = window.MOMENTLINK_API_URL || "";
-const API = (params.get("api") || configuredApi || location.origin).replace(/\/$/, "");
+const API = (() => {
+  try {
+    const candidate = new URL(configuredApi || location.origin, location.origin);
+    const localHttp = candidate.protocol === "http:" && /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i.test(candidate.hostname);
+    return candidate.origin === location.origin || candidate.protocol === "https:" || localHttp
+      ? candidate.href.replace(/\/$/, "")
+      : location.origin;
+  } catch {
+    return location.origin;
+  }
+})();
 const pathPublicId = location.pathname.split("/").filter(Boolean).pop() || "";
 const publicId = params.get("event") || (pathPublicId === "gallery" || pathPublicId === "index.html" ? "" : pathPublicId);
 const slideshowOnOpen = params.get("slideshow") === "1";
@@ -78,6 +88,28 @@ function escapeHtml(value) {
   })[ch]);
 }
 
+function safeGalleryImageUrl(value) {
+  const raw = String(value || "").trim();
+  if (raw.startsWith("/api/") || raw.startsWith("/media/")) return raw;
+  try {
+    const url = new URL(raw);
+    return url.protocol === "https:" && !url.username && !url.password ? url.href : "";
+  } catch {
+    return "";
+  }
+}
+
+function safeGalleryLinkUrl(value) {
+  const raw = String(value || "").trim();
+  if (raw.startsWith("/gallery/") || raw.startsWith("/api/")) return raw;
+  try {
+    const url = new URL(raw);
+    return url.protocol === "https:" && !url.username && !url.password ? url.href : location.origin;
+  } catch {
+    return location.origin;
+  }
+}
+
 async function getJson(url) {
   const r = await fetch(url, { cache: "no-store", credentials: "include" });
   if (!r.ok) throw new Error(await r.text());
@@ -85,7 +117,9 @@ async function getJson(url) {
 }
 
 function freshDownloadUrl(url) {
-  const result = new URL(url, API);
+  const safeUrl = safeGalleryImageUrl(url);
+  if (!safeUrl) throw new Error("URL ของรูปภาพไม่ถูกต้อง");
+  const result = new URL(safeUrl, API);
   result.searchParams.set("_download", `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   return result.toString();
 }
@@ -135,7 +169,7 @@ async function initGallery() {
     const eventTitleEl = document.querySelector("#eventTitle");
     if (eventTitleEl) eventTitleEl.textContent = eventName;
     
-    galleryUrl = meta.event?.gallery_url || galleryUrl;
+    galleryUrl = safeGalleryLinkUrl(meta.event?.gallery_url || galleryUrl);
     galleryInitialized = true;
     galleryRetryDelay = 3000;
     const brandHome = document.querySelector("#brandHome");
@@ -219,7 +253,7 @@ function updatePhotoCountUI(count) {
 
 function setupScreenQr() {
   const mobileQr = document.querySelector("#mobileQr");
-  const qrUrl = `${API}/api/gallery/${publicId}/qr.png`;
+  const qrUrl = safeGalleryImageUrl(`${API}/api/gallery/${encodeURIComponent(publicId)}/qr.png`);
   if (mobileQr) mobileQr.src = qrUrl;
   const floatingQr = document.querySelector("#floatingQrImage");
   if (floatingQr) floatingQr.src = qrUrl;
@@ -364,8 +398,8 @@ async function loadPhotos(reset = false) {
     // The API returns newest first. Keep that order in both the data model
     // and the DOM so customers see the latest event photos at the top.
     const addedPhotos = newPhotos.map(photo => {
-      const thumb = photo.variants?.find(v => v.kind === "thumbnail")?.url || "";
-      const preview = photo.variants?.find(v => v.kind === "preview")?.url || thumb;
+      const thumb = safeGalleryImageUrl(photo.variants?.find(v => v.kind === "thumbnail")?.url || "");
+      const preview = safeGalleryImageUrl(photo.variants?.find(v => v.kind === "preview")?.url || thumb) || thumb;
       const finished = photo.variants?.find(v => v.kind === "finished")?.url || "";
       const isRecent = (Date.now() - sessionStartTime < 300000) || !isInitial;
 
@@ -376,7 +410,7 @@ async function loadPhotos(reset = false) {
         thumb, 
         preview, 
         finished,
-        download: `/api/gallery/${publicId}/photos/${photo.id}/download`,
+        download: `/api/gallery/${encodeURIComponent(publicId)}/photos/${encodeURIComponent(photo.id)}/download`,
         isRecent
       };
     });
@@ -412,15 +446,32 @@ function createPhotoCard(photo) {
   card.dataset.filename = String(photo.filename || "").toLocaleLowerCase();
   card.dataset.createdAt = photo.createdAt || "";
 
-  const safeName = escapeHtml(photo.filename);
   const timeLabel = formatGalleryPhotoTime(photo.createdAt);
-  
-  card.innerHTML = `
-    ${photo.isRecent ? `<span class="photo-badge-new">NEW</span>` : ""}
-    <img src="${photo.thumb || photo.preview}" alt="${safeName}" loading="lazy">
-    ${timeLabel.short ? `<time class="photo-card-time" datetime="${escapeHtml(photo.createdAt)}" title="เพิ่มในแกลเลอรี: ${escapeHtml(timeLabel.full)}">${escapeHtml(timeLabel.short)}</time>` : ""}
-    <div class="photo-select-mark" aria-hidden="true">✓</div>
-  `;
+  if (photo.isRecent) {
+    const badge = document.createElement("span");
+    badge.className = "photo-badge-new";
+    badge.textContent = "NEW";
+    card.appendChild(badge);
+  }
+  const image = document.createElement("img");
+  const imageUrl = safeGalleryImageUrl(photo.thumb || photo.preview);
+  if (imageUrl) image.src = imageUrl;
+  image.alt = String(photo.filename || "");
+  image.loading = "lazy";
+  card.appendChild(image);
+  if (timeLabel.short) {
+    const time = document.createElement("time");
+    time.className = "photo-card-time";
+    time.dateTime = String(photo.createdAt || "");
+    time.title = `เพิ่มในแกลเลอรี: ${timeLabel.full}`;
+    time.textContent = timeLabel.short;
+    card.appendChild(time);
+  }
+  const selectionMark = document.createElement("div");
+  selectionMark.className = "photo-select-mark";
+  selectionMark.setAttribute("aria-hidden", "true");
+  selectionMark.textContent = "✓";
+  card.appendChild(selectionMark);
 
   card.onclick = () => {
     if (selectionMode) {
@@ -531,20 +582,23 @@ function startEventSlideshow() {
     </div>
     <aside class="public-slideshow-rail">
       <header class="public-slideshow-heading"><div class="public-slideshow-brand"><strong>CS.BXXM</strong><span>STUDIO</span></div><p class="public-slideshow-brand-tagline">PHOTO BOOTH · EVENT GALLERY</p><h2>${escapeHtml(galleryMeta.eventName)}</h2></header>
-      <div class="public-slideshow-qr"><p>GUEST PHOTO GALLERY</p><img src="${escapeHtml(`${API}/api/gallery/${publicId}/qr.png`)}" alt="QR Code เปิดแกลเลอรีงานนี้"><b>สแกนเพื่อดูและดาวน์โหลดรูป</b></div>
+      <div class="public-slideshow-qr"><p>GUEST PHOTO GALLERY</p><img id="publicSlideshowQr" alt="QR Code เปิดแกลเลอรีงานนี้"><b>สแกนเพื่อดูและดาวน์โหลดรูป</b></div>
       <small class="public-slideshow-rail-note">LIVE PHOTO GALLERY</small>
     </aside>
     <div class="public-slideshow-controls" id="publicSlideshowControls">
-      <button type="button" onclick="closeEventSlideshow()">กลับแกลเลอรี</button>
-      <button type="button" onclick="togglePublicSlideshowPlayback()" id="publicSlideshowPlay">พักภาพ</button>
-      <button type="button" onclick="stepPublicSlideshow(-1)" aria-label="ภาพก่อนหน้า">‹ ก่อนหน้า</button>
-      <button type="button" onclick="stepPublicSlideshow(1)" aria-label="ภาพถัดไป">ถัดไป ›</button>
-      <label>เปลี่ยนภาพ<select onchange="setPublicSlideshowTransition(this.value)"><option value="fade">Fade</option><option value="slide">Slide</option><option value="dissolve">Dissolve</option></select></label>
-      <label>ความเร็ว<select onchange="setPublicSlideshowInterval(this.value)"><option value="4000">4 วินาที</option><option value="6000" selected>6 วินาที</option><option value="8000">8 วินาที</option><option value="10000">10 วินาที</option></select></label>
-      <button type="button" onclick="togglePublicSlideshowFullscreen()">เต็มจอ</button>
+      <button type="button" data-action="slideshow-close">กลับแกลเลอรี</button>
+      <button type="button" data-action="slideshow-play" id="publicSlideshowPlay">พักภาพ</button>
+      <button type="button" data-action="slideshow-prev" aria-label="ภาพก่อนหน้า">‹ ก่อนหน้า</button>
+      <button type="button" data-action="slideshow-next" aria-label="ภาพถัดไป">ถัดไป ›</button>
+      <label>เปลี่ยนภาพ<select data-slideshow-transition><option value="fade">Fade</option><option value="slide">Slide</option><option value="dissolve">Dissolve</option></select></label>
+      <label>ความเร็ว<select data-slideshow-interval><option value="4000">4 วินาที</option><option value="6000" selected>6 วินาที</option><option value="8000">8 วินาที</option><option value="10000">10 วินาที</option></select></label>
+      <button type="button" data-action="slideshow-fullscreen">เต็มจอ</button>
     </div>
   `;
   document.body.appendChild(overlay);
+  const slideshowQr = overlay.querySelector("#publicSlideshowQr");
+  const qrUrl = safeGalleryImageUrl(`${API}/api/gallery/${encodeURIComponent(publicId)}/qr.png`);
+  if (slideshowQr && qrUrl) slideshowQr.src = qrUrl;
   const floatingQr = document.querySelector("#floatingGalleryQr");
   if (floatingQr) floatingQr.hidden = true;
   document.body.classList.add("slideshow-is-open");
@@ -1036,8 +1090,7 @@ async function createPhotoStripFromSelection() {
     }
     photoStripEditor = { theme, layout, count: photoStripCount, template, photos, active: 0, canvasScale: Math.min(1, 1800 / template.width, 3200 / template.height), drag: null, pointers: new Map(), pinch: null, undo: [] };
     const selected = document.querySelector("#photoStripSelectedPhotos");
-    selected.innerHTML = photos.map((entry, index) => `<button type="button" class="photo-strip-photo-chip ${index===0?"active":""}" data-strip-slot="${index}"><img src="${freshDownloadUrl(entry.photo.preview)}" alt=""><span>${index+1}. ${escapeHtml(entry.photo.filename)}</span></button>`).join("");
-    selected.querySelectorAll("[data-strip-slot]").forEach(button => button.addEventListener("click", () => selectPhotoStripSlot(Number(button.dataset.stripSlot))));
+    renderPhotoStripSelection(selected, photos, 0);
     const zoom = document.querySelector("#photoStripZoom");
     zoom.value = "1";
     zoom.oninput = () => { if (!photoStripEditor) return; savePhotoStripUndo(); activeStripPhoto().zoom = Number(zoom.value); renderPhotoStripPreview(); };
@@ -1056,6 +1109,25 @@ async function createPhotoStripFromSelection() {
   } finally {
     exportButton.disabled = !photoStripEditor;
   }
+}
+
+function renderPhotoStripSelection(container, photos, activeIndex) {
+  container.replaceChildren();
+  photos.forEach((entry, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `photo-strip-photo-chip${index === activeIndex ? " active" : ""}`;
+    button.dataset.stripSlot = String(index);
+    const image = document.createElement("img");
+    const imageUrl = safeGalleryImageUrl(entry.photo.preview);
+    if (imageUrl) image.src = imageUrl;
+    image.alt = "";
+    const label = document.createElement("span");
+    label.textContent = `${index + 1}. ${String(entry.photo.filename || "")}`;
+    button.append(image, label);
+    button.addEventListener("click", () => selectPhotoStripSlot(index));
+    container.appendChild(button);
+  });
 }
 
 function activeStripPhoto() { return photoStripEditor?.photos[photoStripEditor.active]; }
@@ -1123,8 +1195,7 @@ function movePhotoStripSlot(direction) {
   if (next<0||next>=state.photos.length) return;
   [state.photos[state.active],state.photos[next]]=[state.photos[next],state.photos[state.active]]; state.active=next;
   const selected=document.querySelector("#photoStripSelectedPhotos");
-  selected.innerHTML=state.photos.map((entry,index)=>`<button type="button" class="photo-strip-photo-chip ${index===next?"active":""}" data-strip-slot="${index}"><img src="${freshDownloadUrl(entry.photo.preview)}" alt=""><span>${index+1}. ${escapeHtml(entry.photo.filename)}</span></button>`).join("");
-  selected.querySelectorAll("[data-strip-slot]").forEach(button=>button.addEventListener("click",()=>selectPhotoStripSlot(Number(button.dataset.stripSlot))));
+  renderPhotoStripSelection(selected, state.photos, next);
   renderPhotoStripPreview();
 }
 function resetPhotoStripSlot() { if (!photoStripEditor) return; savePhotoStripUndo(); const item=activeStripPhoto(); item.zoom=1;item.panX=0;item.panY=0;item.rotation=0;document.querySelector("#photoStripZoom").value="1";renderPhotoStripPreview(); }
@@ -1549,18 +1620,22 @@ function openLightbox(index) {
           <span class="lightbox-counter">${position}</span>
           <span class="hd-badge">HD</span>
         </div>
-        <button class="btn btn-ghost" onclick="closeLightbox()">ปิด ✕</button>
+        <button class="btn btn-ghost" data-action="lightbox-close">ปิด ✕</button>
       </div>
 
       <div class="lightbox-stage">
-        <button class="stage-nav prev" onclick="moveLightbox(-1)" aria-label="รูปก่อนหน้า">‹</button>
-        <img src="${photo.preview}" alt="${safeName}">
-        <button class="stage-nav next" onclick="moveLightbox(1)" aria-label="รูปถัดไป">›</button>
+        <button class="stage-nav prev" data-action="lightbox-prev" aria-label="รูปก่อนหน้า">‹</button>
+        <img id="lightboxImage" alt="${safeName}">
+        <button class="stage-nav next" data-action="lightbox-next" aria-label="รูปถัดไป">›</button>
       </div>
 
       ${galleryMeta.allowDownload ? `<div class="lightbox-actions"><button type="button" class="btn btn-primary" id="selectExpandedPhoto"><span class="btn-icon">✓</span> เลือกรูปเพื่อบันทึก</button></div>` : ""}
     </div>
   `;
+
+  const image = modal.querySelector("#lightboxImage");
+  const imageUrl = safeGalleryImageUrl(photo.preview);
+  if (image && imageUrl) image.src = imageUrl;
 
   modal.querySelector("#selectExpandedPhoto")?.addEventListener("click", () => selectPhotoForSaving(photo.id));
   modal.classList.add("open");
@@ -1628,6 +1703,53 @@ async function unlockGallery(ev) {
 // EVENT LISTENERS & GESTURES
 // -------------------------------------------------------------------------
 
+document.addEventListener("click", event => {
+  const target = event.target instanceof Element ? event.target : null;
+  const control = target?.closest("[data-action]");
+  if (control) {
+    const action = control.dataset.action;
+    if (action === "filter-all") setPhotoFilter("all");
+    else if (action === "filter-recent") setPhotoFilter("recent");
+    else if (action === "search-clear") clearGallerySearch();
+    else if (action === "refresh-photos") loadPhotos(true);
+    else if (action === "copy-share-text") copyShareText();
+    else if (action === "open-gallery-qr") openGalleryQrDialog();
+    else if (action === "toggle-selection") toggleSelectionMode();
+    else if (action === "share-gallery") shareGalleryNative();
+    else if (action === "select-all") selectAllPhotos();
+    else if (action === "clear-selection") clearPhotoSelection();
+    else if (action === "download-selected") downloadSelectedPhotos(event);
+    else if (action === "close-download-dialog") document.querySelector("#downloadFallbackDialog")?.close();
+    else if (action === "android-download-next") advanceAndroidDownloadQueue(event);
+    else if (action === "android-save-current") saveAndroidCurrentWithPicker(event);
+    else if (action === "android-save-retry") retryAndroidSaveAs(event);
+    else if (action === "android-refresh-retry") refreshAndroidRetryUrl(event);
+    else if (action === "close-gallery-qr") closeGalleryQrDialog();
+    else if (action === "slideshow-close") closeEventSlideshow();
+    else if (action === "slideshow-play") togglePublicSlideshowPlayback();
+    else if (action === "slideshow-prev") stepPublicSlideshow(-1);
+    else if (action === "slideshow-next") stepPublicSlideshow(1);
+    else if (action === "slideshow-fullscreen") togglePublicSlideshowFullscreen();
+    else if (action === "lightbox-close") closeLightbox();
+    else if (action === "lightbox-prev") moveLightbox(-1);
+    else if (action === "lightbox-next") moveLightbox(1);
+    if (control.matches("a[href='#']")) event.preventDefault();
+  }
+  if (target?.id === "lightbox") closeLightbox();
+  if (target?.id === "galleryQrDialog") closeGalleryQrDialog();
+});
+
+document.addEventListener("change", event => {
+  const target = event.target;
+  if (!(target instanceof HTMLSelectElement)) return;
+  if (target.id === "photoTimeFilter") setPhotoTimeFilter(target.value);
+  else if (target.matches("[data-slideshow-transition]")) setPublicSlideshowTransition(target.value);
+  else if (target.matches("[data-slideshow-interval]")) setPublicSlideshowInterval(target.value);
+});
+
+document.querySelector("#galleryPinForm")?.addEventListener("submit", unlockGallery);
+document.querySelector("#gallerySearch")?.addEventListener("input", event => filterGalleryPhotos(event.currentTarget.value));
+
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && publicId) {
     if (galleryInitialized) loadPhotos(false);
@@ -1664,3 +1786,5 @@ document.addEventListener("touchend", ev => {
     moveLightbox(dx < 0 ? 1 : -1);
   }
 }, { passive: true });
+
+initGallery();
