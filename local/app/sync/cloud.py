@@ -5,6 +5,8 @@ import hashlib
 import hmac
 import logging
 import os
+import threading
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,9 @@ from ..database import SessionLocal
 from ..models import Event, Photo, Setting
 
 log = logging.getLogger("photoflow")
+_synced_event_hashes: dict[str, str] = {}
+_synced_event_hashes_lock = threading.Lock()
+_HTTP_CLIENT = httpx.Client(timeout=httpx.Timeout(connect=10, read=60, write=60, pool=10))
 
 
 def _gallery_pin_hash(pin: str) -> str:
@@ -111,7 +116,7 @@ def post(path: str, payload: dict[str, Any], *, strict: bool = False) -> bool:
         if strict:
             raise CloudSyncError("Cloud API is not configured")
         return False
-    with httpx.Client(timeout=20) as client:
+    with nullcontext(_HTTP_CLIENT) as client:
         try:
             response = client.post(f"{base}{path}", json=payload, headers=sync_headers())
             response.raise_for_status()
@@ -141,7 +146,7 @@ def delete(path: str, *, strict: bool = False) -> bool:
         if strict:
             raise CloudSyncError("Cloud API is not configured")
         return False
-    with httpx.Client(timeout=20) as client:
+    with nullcontext(_HTTP_CLIENT) as client:
         try:
             response = client.delete(f"{base}{path}", headers=sync_headers())
             response.raise_for_status()
@@ -154,7 +159,16 @@ def delete(path: str, *, strict: bool = False) -> bool:
 
 
 def sync_event(event: Event, *, strict: bool = False) -> bool:
-    return post("/api/sync/event", event_payload(event), strict=strict)
+    payload = event_payload(event)
+    fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+    with _synced_event_hashes_lock:
+        if _synced_event_hashes.get(event.public_id) == fingerprint:
+            return True
+    ok = post("/api/sync/event", payload, strict=strict)
+    if ok:
+        with _synced_event_hashes_lock:
+            _synced_event_hashes[event.public_id] = fingerprint
+    return ok
 
 
 def sync_card_template(event: Event, *, strict: bool = False) -> bool:
@@ -169,7 +183,7 @@ def sync_card_template(event: Event, *, strict: bool = False) -> bool:
             enabled_value = bool(json.loads(event.gallery_json or "{}").get("card_maker_enabled"))
         except (json.JSONDecodeError, TypeError):
             enabled_value = False
-        with httpx.Client(timeout=45) as client, path.open("rb") as template:
+        with nullcontext(_HTTP_CLIENT) as client, path.open("rb") as template:
             response = client.post(
                 f"{base}/api/sync/events/{event.public_id}/card-template",
                 files={"template": (path.name, template, "image/png")},
@@ -197,7 +211,7 @@ def sync_photo_strip_asset(event: Event, theme_id: str, photo_count: int, *, str
         # config first so Cloud validates the uploaded PNG against current slots.
         if not sync_event(event, strict=True):
             raise CloudSyncError("Photo Strip theme config could not be synced")
-        with httpx.Client(timeout=45) as client, path.open("rb") as template:
+        with nullcontext(_HTTP_CLIENT) as client, path.open("rb") as template:
             response = client.post(
                 f"{base}/api/sync/events/{event.public_id}/photo-strip-asset",
                 files={"template": (path.name, template, "image/png")},
@@ -220,7 +234,7 @@ def delete_photo_strip_asset(event: Event, theme_id: str, photo_count: int, *, s
             raise CloudSyncError("Cloud API is not configured")
         return False
     try:
-        with httpx.Client(timeout=30) as client:
+        with nullcontext(_HTTP_CLIENT) as client:
             response = client.delete(
                 f"{base}/api/sync/events/{event.public_id}/photo-strip-asset",
                 params={"theme_id": theme_id, "photo_count": photo_count},
@@ -253,7 +267,7 @@ def list_cloud_event_index(*, strict: bool = False) -> list[dict[str, Any]]:
             raise CloudSyncError("Cloud API is not configured")
         return []
     try:
-        with httpx.Client(timeout=20) as client:
+        with nullcontext(_HTTP_CLIENT) as client:
             response = client.get(f"{base}/api/sync/events/index", headers=sync_headers())
             if response.status_code == 404:
                 # Older Cloud deployments do not have the compact index yet.
@@ -291,7 +305,7 @@ def list_cloud_events(*, strict: bool = False) -> list[dict[str, Any]]:
     try:
         headers = sync_headers()
         result: list[dict[str, Any]] = []
-        with httpx.Client(timeout=30) as client:
+        with nullcontext(_HTTP_CLIENT) as client:
             offset = 0
             while True:
                 response = client.get(f"{base}/api/sync/events", params={"offset": offset, "limit": 100}, headers=headers)

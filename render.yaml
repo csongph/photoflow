@@ -3,6 +3,7 @@ services:
     name: momentlink-cloud
     runtime: docker
     plan: free
+    # Free instances can sleep after inactivity; use a paid always-on plan for production event-day reliability.
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /healthz

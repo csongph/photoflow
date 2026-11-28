@@ -61,6 +61,19 @@ def test_gallery_pin_rate_limits_are_scoped_to_each_client_ip():
     assert check_pin_rate(client("198.51.100.2"), "event") == 0
 
 
+def test_sync_event_skips_unchanged_payload(monkeypatch):
+    import local.app.sync.cloud as sync_cloud
+    event = Event(public_id="event-hash-test", name="Same", slug="same", root_path="", incoming_path="")
+    sync_cloud._synced_event_hashes.pop(event.public_id, None)
+    calls = []
+    monkeypatch.setattr(sync_cloud, "post", lambda path, payload, strict=False: calls.append(payload) or True)
+    assert sync_cloud.sync_event(event)
+    assert sync_cloud.sync_event(event)
+    event.name = "Changed"
+    assert sync_cloud.sync_event(event)
+    assert len(calls) == 2
+
+
 def test_file_stability_and_checksum(tmp_path: Path):
     path = tmp_path / "a.jpg"
     Image.new("RGB", (20, 20), "white").save(path)

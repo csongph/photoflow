@@ -11,7 +11,7 @@ from PIL import Image
 from io import BytesIO
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from ..database import get_db
 from ..models import CardTemplate, Event, FaceSearchSession, GallerySettings, Photo, PhotoFace, PhotoStripAsset, PhotoVariant, SyncJob
@@ -317,7 +317,7 @@ def list_cloud_event_photos(public_id: str, offset: int = 0, limit: int = 200, d
         raise HTTPException(404, "Event not found")
     offset = max(0, offset)
     limit = min(max(1, limit), 500)
-    photos = db.query(Photo).filter(Photo.event_id == event.id).order_by(Photo.id.asc()).offset(offset).limit(limit).all()
+    photos = db.query(Photo).options(selectinload(Photo.variants)).filter(Photo.event_id == event.id).order_by(Photo.id.asc()).offset(offset).limit(limit).all()
     return [
         {
             "local_photo_id": photo.local_photo_id,
