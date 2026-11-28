@@ -9,6 +9,9 @@ from datetime import datetime
 from pathlib import Path
 
 import qrcode
+from functools import lru_cache
+from io import BytesIO
+from threading import Lock
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from PIL import Image, ImageChops
@@ -1224,13 +1227,27 @@ def qr_png(event_id: str, db: Session = Depends(get_db)):
     event = db.get(Event, event_id)
     if not event:
         raise HTTPException(404, "Event not found")
-    path = make_qr(db, event)
-    return FileResponse(path, media_type="image/png")
+    return Response(content=qr_png_bytes(gallery_url(db, event.public_id)), media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
 
 
-def make_qr(db: Session, event: Event) -> Path:
-    path = Path(event.root_path) / "CACHE" / "gallery_qr.png"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    img = qrcode.make(gallery_url(db, event.public_id))
-    img.save(path)
-    return path
+_qr_lock = Lock()
+
+
+@lru_cache(maxsize=512)
+def _qr_png_bytes_cached(url: str) -> bytes:
+    output = BytesIO()
+    qrcode.make(url).save(output, format="PNG")
+    return output.getvalue()
+
+
+def qr_png_bytes(url: str) -> bytes:
+    with _qr_lock:
+        return _qr_png_bytes_cached(url)
+
+
+qr_png_bytes.cache_clear = _qr_png_bytes_cached.cache_clear
+qr_png_bytes.cache_info = _qr_png_bytes_cached.cache_info
+
+
+def make_qr(db: Session, event: Event) -> bytes:
+    return qr_png_bytes(gallery_url(db, event.public_id))

@@ -7,6 +7,8 @@ import os
 import secrets
 import time
 import asyncio
+import io
+from functools import lru_cache
 from datetime import timezone
 import tempfile
 from threading import Lock
@@ -32,7 +34,20 @@ MAX_PHOTO_BYTES = 100 * 1024 * 1024
 DOWNLOAD_SEMAPHORE = asyncio.Semaphore(8)
 _pin_failures: dict[tuple[str, str], list[float]] = {}
 _pin_failures_lock = Lock()
+_qr_lock = Lock()
 _COOKIE_SIGNING_SECRET = os.getenv("GALLERY_PIN_PEPPER", "").encode("utf-8") or secrets.token_bytes(32)
+
+
+@lru_cache(maxsize=512)
+def _qr_png_cached(url: str) -> bytes:
+    output = io.BytesIO()
+    qrcode.make(url).save(output, format="PNG")
+    return output.getvalue()
+
+
+def _qr_png(url: str) -> bytes:
+    with _qr_lock:
+        return _qr_png_cached(url)
 
 
 def pin_ok(event: Event, pin: str = "") -> bool:
@@ -287,11 +302,8 @@ def gallery_qr(public_id: str, request: Request, db: Session = Depends(get_db)):
     settings = db.get(GallerySettings, event.id)
     if settings and not settings.enabled:
         raise HTTPException(404, "Gallery is closed")
-    cache_key = hashlib.sha256(public_id.encode("utf-8")).hexdigest()[:32]
-    path = Path(tempfile.gettempdir()) / f"momentlink_gallery_qr_{cache_key}.png"
-    img = qrcode.make(public_gallery_url(public_id, request))
-    img.save(path)
-    return FileResponse(path, media_type="image/png")
+    url = public_gallery_url(public_id, request)
+    return Response(content=_qr_png(url), media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
 
 
 @router.get("/{public_id}/photos")

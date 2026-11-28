@@ -5,6 +5,8 @@ import hashlib
 import hmac
 import os
 import time
+import io
+from functools import lru_cache
 from datetime import timezone
 from threading import Lock
 from pathlib import Path
@@ -26,6 +28,19 @@ PIN_ATTEMPTS = 8
 PIN_WINDOW_SECONDS = 300
 _pin_failures: dict[tuple[str, str], list[float]] = {}
 _pin_failures_lock = Lock()
+_qr_lock = Lock()
+
+
+@lru_cache(maxsize=512)
+def _qr_png_cached(url: str) -> bytes:
+    output = io.BytesIO()
+    qrcode.make(url).save(output, format="PNG")
+    return output.getvalue()
+
+
+def _qr_png(url: str) -> bytes:
+    with _qr_lock:
+        return _qr_png_cached(url)
 def drive_download_url(file_id: str) -> str:
     return f"https://drive.google.com/uc?export=download&id={file_id}"
 
@@ -194,11 +209,7 @@ def card_template(public_id: str, request: Request, db: Session = Depends(get_db
 @router.get("/{public_id}/qr.png")
 def gallery_qr(public_id: str, db: Session = Depends(get_db)):
     event = event_by_public_id(db, public_id)
-    path = Path(event.root_path) / "CACHE" / "gallery_screen_qr.png"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    img = qrcode.make(public_gallery_url(db, event.public_id))
-    img.save(path)
-    return FileResponse(path, media_type="image/png")
+    return Response(content=_qr_png(public_gallery_url(db, event.public_id)), media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
 
 
 @router.get("/{public_id}/photos")

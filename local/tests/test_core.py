@@ -10,6 +10,7 @@ from local.app.processing.corrections import apply_natural_corrections
 from local.app.processing.pipeline import apply_photobooth_frame, fit_long_edge, open_source_image, save_jpeg_atomic
 from local.app.models import Event
 from local.app.database import engine
+from local.app.routers.events import qr_png_bytes
 from local.app.security import make_session, valid_session
 from local.app.utils.files import atomic_copy, safe_slug, sanitize_filename, sha256_file, unique_path, wait_until_stable
 
@@ -25,6 +26,15 @@ def test_sqlite_connections_use_wal_and_foreign_keys():
         assert connection.exec_driver_sql("PRAGMA journal_mode").scalar().lower() == "wal"
         assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
         assert connection.exec_driver_sql("PRAGMA busy_timeout").scalar() >= 1000
+
+
+def test_qr_png_cache_returns_valid_shared_bytes_concurrently():
+    qr_png_bytes.cache_clear()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _index: qr_png_bytes("https://example.test/gallery/one"), range(50)))
+    assert all(result.startswith(b"\x89PNG\r\n\x1a\n") for result in results)
+    assert len(set(results)) == 1
+    assert qr_png_bytes.cache_info().misses == 1
 
 
 def test_file_stability_and_checksum(tmp_path: Path):
