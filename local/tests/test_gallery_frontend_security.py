@@ -34,3 +34,12 @@ def test_gallery_csp_is_consistent_and_inline_script_handlers_are_removed():
     script = (ROOT / "gallery" / "js" / "gallery.js").read_text(encoding="utf-8")
     assert not re.search(r"\bon(?:click|change|submit|input)=", html + script, re.IGNORECASE)
     assert not re.search(r"<script\s*>[^<]+</script>", html, re.IGNORECASE)
+
+
+def test_admin_dynamic_api_values_are_escaped_and_urls_validated():
+    script = (ROOT / "local" / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
+    assert "const safeImageUrl" in script
+    assert "const safeLinkUrl" in script
+    assert 'html(j.error || "No error")' in script
+    assert 'html(e.root_path)' in script
+    assert "navigator.clipboard.writeText('${url}')" not in script
