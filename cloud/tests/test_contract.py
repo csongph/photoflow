@@ -11,6 +11,7 @@ from cloud.app.main import app
 from cloud.app.models import Event, PhotoVariant
 from cloud.app.routers.gallery import cookie_pin_ok, finished_variant, grant_pin_access, pin_cookie_value, pin_ok, variant_url
 from cloud.app.routers.sync import pin_hash, require_sync_token
+from cloud.app.routers.sync import event_out
 
 
 def test_app_exists():
@@ -56,6 +57,14 @@ def test_cloud_gallery_accepts_peppered_pin_hash(monkeypatch):
     event = Event(public_id="public-id", name="Pinned", pin_hash=pin_hash("123456"))
     assert pin_ok(event, "123456")
     assert not pin_ok(event, "654321")
+
+
+def test_cloud_gallery_event_payload_includes_instagram_handle():
+    event = Event(public_id="public-id", name="Photo day")
+    settings = __import__("cloud.app.models", fromlist=["GallerySettings"]).GallerySettings(
+        event_id="event-id", instagram_handle="studio_name"
+    )
+    assert event_out(event, settings)["gallery_settings"]["instagram_handle"] == "studio_name"
 
 
 def test_cloud_gallery_cookie_uses_root_path_and_changes_with_pin():

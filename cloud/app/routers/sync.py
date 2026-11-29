@@ -35,6 +35,7 @@ def event_out(event: Event, settings: GallerySettings | None, *, include_photos:
             "auto_refresh": settings.auto_refresh if settings else True,
             "credit_text": settings.credit_text if settings else "",
             "report_contact": settings.report_contact if settings else "",
+            "instagram_handle": settings.instagram_handle if settings and settings.instagram_handle else "cs.bxxm",
             "card_maker_enabled": bool(settings.card_maker_enabled and settings.card_template_name) if settings else False,
             "card_template_name": settings.card_template_name if settings else "",
             "photo_strip_enabled": bool(settings.photo_strip_enabled) if settings else False,
@@ -127,7 +128,7 @@ def sync_event(payload: dict, db: Session = Depends(get_db), _: None = Depends(r
     incoming_pin_hash = str(incoming_settings.get("pin_hash") or "").strip()
     if incoming_pin_hash and (len(incoming_pin_hash) != 64 or any(ch not in "0123456789abcdef" for ch in incoming_pin_hash.lower())):
         raise HTTPException(422, "Invalid gallery PIN hash")
-    allowed = {"allow_download", "auto_refresh", "credit_text", "report_contact", "card_maker_enabled", "card_template_name", "photo_strip_enabled", "photo_strip_config_json"}
+    allowed = {"allow_download", "auto_refresh", "credit_text", "report_contact", "instagram_handle", "card_maker_enabled", "card_template_name", "photo_strip_enabled", "photo_strip_config_json"}
     gallery_settings = {k: v for k, v in incoming_settings.items() if k in allowed}
     enabled = incoming_settings.get("enable_gallery", True)
     if not isinstance(enabled, bool):
@@ -155,10 +156,14 @@ def sync_event(payload: dict, db: Session = Depends(get_db), _: None = Depends(r
     for key, limit in (
         ("credit_text", 220),
         ("report_contact", 220),
+        ("instagram_handle", 30),
     ):
         value = incoming_settings.get(key, "")
         if not isinstance(value, str) or len(value) > limit:
             raise HTTPException(422, f"Invalid gallery setting: {key}")
+    instagram_handle = incoming_settings.get("instagram_handle", "cs.bxxm")
+    if not re.fullmatch(r"[A-Za-z0-9._]{1,30}", instagram_handle):
+        raise HTTPException(422, "Invalid Instagram username")
     event_values = {
         "public_id": public_id,
         "name": name,

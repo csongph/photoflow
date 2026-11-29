@@ -1031,7 +1031,7 @@ async function disconnectGoogle() {
 }
 
 function loadGalleryPreview() {
-  layout("gallery", `<div class="top hero-panel"><div><p class="kicker">Gallery Monitor</p><h1>จัดการแกลเลอรี</h1><p class="hero-note">รูปใหม่จะแสดงอัตโนมัติเมื่อพร้อม คุณสามารถซ่อน กู้คืน หรือประมวลผลรูปใหม่ได้จากหน้านี้</p></div><div class="row hero-actions-admin"><a id="openGuest" class="button secondary" href="#">เปิดแกลเลอรีผู้ชม</a><button id="rebuildGalleryBtn" class="secondary" type="button">สร้างรูปใหม่จากต้นฉบับ</button><button class="secondary" onclick="loadGalleryPreview()">รีเฟรช</button></div></div><section class="panel"><div class="preview-head"><div><h2>ข้อมูลที่ผู้เข้าชมเห็น</h2><p class="muted">ตั้งชื่อที่แสดงและช่องทางติดต่อของคุณบนหน้าแกลเลอรี</p></div></div><form id="guestSettingsForm" class="inline-form"><label><span>เครดิตหรือชื่อสตูดิโอ</span><input name="credit_text" placeholder="Photo Booth Experience by CS.BXXM STUDIO"></label><label><span>ช่องทางติดต่อของคุณ</span><input name="report_contact" placeholder="Instagram, LINE, อีเมล หรือเว็บไซต์"></label><button type="submit">บันทึกข้อมูล</button></form><div id="galleryFeatureSettings" class="gallery-feature-settings"></div></section><section class="panel" style="margin-top:16px"><div class="preview-head"><div><h2>สถานะรูปภาพ</h2><p class="muted">รูปใหม่จะแสดงในแกลเลอรีอัตโนมัติเมื่อพร้อม</p></div><div class="row"><button id="publishAllBtn" class="secondary" type="button">กู้คืนรูปที่ค้าง</button></div></div><div id="gallerySummary" class="review-summary"></div><div id="gallery" class="review-grid"></div></section>`);
+  layout("gallery", `<div class="top hero-panel"><div><p class="kicker">Gallery Monitor</p><h1>จัดการแกลเลอรี</h1><p class="hero-note">รูปใหม่จะแสดงอัตโนมัติเมื่อพร้อม คุณสามารถซ่อน กู้คืน หรือประมวลผลรูปใหม่ได้จากหน้านี้</p></div><div class="row hero-actions-admin"><a id="openGuest" class="button secondary" href="#">เปิดแกลเลอรีผู้ชม</a><button id="rebuildGalleryBtn" class="secondary" type="button">สร้างรูปใหม่จากต้นฉบับ</button><button class="secondary" onclick="loadGalleryPreview()">รีเฟรช</button></div></div><section class="panel"><div class="preview-head"><div><h2>ข้อมูลที่ผู้เข้าชมเห็น</h2><p class="muted">ตั้งชื่อ เครดิต และช่องทางติดต่อที่แสดงด้านท้ายแกลเลอรี</p></div></div><form id="guestSettingsForm" class="inline-form"><label><span>เครดิตหรือชื่อสตูดิโอ</span><input name="credit_text" placeholder="Photo Booth Experience by CS.BXXM STUDIO"></label><label><span>ช่องทางติดต่อของคุณ</span><input name="report_contact" placeholder="Instagram, LINE, อีเมล หรือเว็บไซต์"></label><label><span>Instagram username</span><input name="instagram_handle" placeholder="@yourstudio" maxlength="31"></label><button type="submit">บันทึกข้อมูล</button></form><div id="galleryFeatureSettings" class="gallery-feature-settings"></div></section><section class="panel" style="margin-top:16px"><div class="preview-head"><div><h2>สถานะรูปภาพ</h2><p class="muted">รูปใหม่จะแสดงในแกลเลอรีอัตโนมัติเมื่อพร้อม</p></div><div class="row"><button id="publishAllBtn" class="secondary" type="button">กู้คืนรูปที่ค้าง</button></div></div><div id="gallerySummary" class="review-summary"></div><div id="gallery" class="review-grid"></div></section>`);
   api("/api/dashboard").then(d => {
     if (!d.active_event) {
       $("#publishAllBtn").disabled = true;
@@ -1050,9 +1050,9 @@ function loadGalleryPreview() {
 async function loadGuestSettings(eventId) {
   const settings = await api(`/api/events/${eventId}/gallery-settings`);
   const form = $("#guestSettingsForm");
-  for (const field of ["credit_text", "report_contact"]) {
-    form.elements[field].value = settings[field] || "";
-  }
+  form.elements.credit_text.value = settings.credit_text || "";
+  form.elements.report_contact.value = settings.report_contact || "";
+  form.elements.instagram_handle.value = `@${settings.instagram_handle || "cs.bxxm"}`;
   form.onsubmit = async (ev) => {
     ev.preventDefault();
     const submit = form.querySelector('[type="submit"]');

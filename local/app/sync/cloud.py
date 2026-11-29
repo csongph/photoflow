@@ -65,6 +65,7 @@ def event_payload(event: Event) -> dict[str, Any]:
     pin = str(gallery_settings.pop("optional_pin", "") or "").strip()
     for key in ("sponsor_name", "sponsor_logo", "sponsor_hashtag", "sponsor_promo", "sponsor_promo_link"):
         gallery_settings.pop(key, None)
+    gallery_settings.setdefault("instagram_handle", "cs.bxxm")
     gallery_settings["pin_hash"] = pin if pin.startswith(("hmac256$", "sha256$")) else hash_gallery_pin(pin)
     photo_strip = gallery_settings.get("photo_strip") if isinstance(gallery_settings.get("photo_strip"), dict) else {}
     gallery_settings["photo_strip_enabled"] = bool(photo_strip.get("enabled"))

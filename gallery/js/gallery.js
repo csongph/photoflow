@@ -32,6 +32,7 @@ let galleryMeta = {
   eventName: "CS.BXXM Gallery",
   creditText: "Photo Booth Experience by CS.BXXM STUDIO",
   reportContact: "",
+  instagramHandle: "cs.bxxm",
   allowDownload: true,
   cardMakerEnabled: false,
   cardTemplateName: "",
@@ -181,6 +182,7 @@ async function initGallery() {
       eventName,
       creditText: s.credit_text || "Photo Booth Experience by CS.BXXM STUDIO",
       reportContact: s.report_contact || "",
+      instagramHandle: s.instagram_handle || "cs.bxxm",
       allowDownload: Boolean(s.allow_download),
       cardMakerEnabled: Boolean(s.card_maker_enabled && s.allow_download && !s.locked),
       cardTemplateName: s.card_template_name || "",
@@ -285,6 +287,13 @@ function renderGalleryInfo() {
     contactEl.hidden = false;
   }
   if (reportEl) reportEl.textContent = galleryMeta.reportContact ? "ติดต่อฉันผ่านช่องทางด้านบนได้เลย" : "แชร์แกลเลอรีนี้ให้เพื่อน แล้วดาวน์โหลดรูปที่ชอบได้ทันที";
+  const instagramHandle = String(galleryMeta.instagramHandle || "cs.bxxm").replace(/^@/, "");
+  if (/^[A-Za-z0-9._]{1,30}$/.test(instagramHandle)) {
+    const instagramLink = document.querySelector("#ownerInstagram");
+    const instagramLabel = document.querySelector("#ownerInstagramHandle");
+    if (instagramLink) instagramLink.href = `https://instagram.com/${encodeURIComponent(instagramHandle)}`;
+    if (instagramLabel) instagramLabel.textContent = `(@${instagramHandle})`;
+  }
 }
 
 function normalizeContactUrl(value) {

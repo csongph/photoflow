@@ -280,6 +280,7 @@ def gallery(public_id: str, request: Request, db: Session = Depends(get_db), res
             "find_my_photos": False,
             "credit_text": settings.credit_text if settings and settings.credit_text else "Photo Booth Experience by CS.BXXM STUDIO",
             "report_contact": settings.report_contact if settings else "",
+            "instagram_handle": getattr(settings, "instagram_handle", "") if settings and getattr(settings, "instagram_handle", "") else "cs.bxxm",
             "locked": locked,
             "requires_pin": bool(event.pin_hash),
         },

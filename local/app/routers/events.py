@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import secrets
 import shutil
 from datetime import datetime
@@ -656,6 +657,7 @@ def get_gallery_settings(event_id: str, db: Session = Depends(get_db)):
     return {
         "credit_text": settings.get("credit_text") or "Photo Booth Experience by CS.BXXM STUDIO",
         "report_contact": settings.get("report_contact") or "",
+        "instagram_handle": settings.get("instagram_handle") or "cs.bxxm",
         "card_maker_enabled": bool(settings.get("card_maker_enabled")),
         "card_template_present": (Path(event.root_path) / "CACHE" / "card-template.png").is_file(),
         "card_template_name": settings.get("card_template_name") or "",
@@ -670,6 +672,10 @@ def update_gallery_settings(event_id: str, payload: dict, db: Session = Depends(
     settings = gallery_settings(event)
     settings["credit_text"] = str(payload.get("credit_text") or "Photo Booth Experience by CS.BXXM STUDIO").strip()
     settings["report_contact"] = str(payload.get("report_contact") or "").strip()
+    instagram_handle = str(payload.get("instagram_handle", settings.get("instagram_handle", "cs.bxxm")) or "cs.bxxm").strip().removeprefix("@").strip()
+    if len(instagram_handle) > 30 or not re.fullmatch(r"[A-Za-z0-9._]{1,30}", instagram_handle):
+        raise HTTPException(422, "Instagram username must be 1-30 letters, numbers, periods, or underscores")
+    settings["instagram_handle"] = instagram_handle
     if "card_maker_enabled" in payload:
         if not isinstance(payload["card_maker_enabled"], bool):
             raise HTTPException(422, "card_maker_enabled must be a boolean")

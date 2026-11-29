@@ -19,7 +19,7 @@ from local.app.processing.pipeline import process_photo
 from local.app.queue.worker import JobWorker, recover_jobs
 from local.app.queue.worker import drive_filename
 from local.app.routers.events import delete_event, event_preflight, import_cloud_events, import_finished_photos, pause_publishing, reprocess_photos, retry_failed_job
-from local.app.routers.events import event_gallery_photos, publish_photo, update_photo_visibility
+from local.app.routers.events import event_gallery_photos, get_gallery_settings, publish_photo, update_gallery_settings, update_photo_visibility
 from local.app.routers.gallery import pin_ok
 from local.app.routers.gallery import photos as gallery_photos
 from local.app.routers.gallery import download_photo as gallery_download_photo
@@ -968,6 +968,21 @@ def test_preflight_explains_how_to_fix_localhost_gallery_url(tmp_path: Path, mon
     assert not check["ok"]
     assert "PUBLIC_GALLERY_BASE_URL" in check["message"]
     assert ".env" in check["message"]
+
+
+def test_admin_can_configure_instagram_handle_for_gallery(tmp_path: Path, monkeypatch):
+    reset_db()
+    event = make_event(tmp_path)
+    monkeypatch.setattr("local.app.routers.events.cloud_sync_enabled", lambda: False)
+    with SessionLocal() as db:
+        before = get_gallery_settings(event.id, db=db)
+        assert before["instagram_handle"] == "cs.bxxm"
+        result = update_gallery_settings(event.id, {"instagram_handle": "@studio.name_2"}, db=db)
+        assert result["gallery"]["instagram_handle"] == "studio.name_2"
+        assert get_gallery_settings(event.id, db=db)["instagram_handle"] == "studio.name_2"
+        with pytest.raises(HTTPException) as exc:
+            update_gallery_settings(event.id, {"instagram_handle": "https://evil.example"}, db=db)
+        assert exc.value.status_code == 422
 
 
 def test_settings_endpoint_rejects_unlisted_secret_keys():

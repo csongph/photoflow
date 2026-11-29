@@ -47,3 +47,14 @@ def test_admin_dynamic_api_values_are_escaped_and_urls_validated():
     assert 'html(j.error || "No error")' in script
     assert 'html(e.root_path)' in script
     assert "navigator.clipboard.writeText('${url}')" not in script
+
+
+def test_gallery_admin_configures_owner_instagram_link():
+    admin = (ROOT / "local" / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
+    gallery = (ROOT / "gallery" / "js" / "gallery.js").read_text(encoding="utf-8")
+    markup = (ROOT / "gallery" / "index.html").read_text(encoding="utf-8")
+    assert 'name="instagram_handle"' in admin
+    assert 'form.elements.instagram_handle.value' in admin
+    assert 'instagramHandle: s.instagram_handle' in gallery
+    assert 'id="ownerInstagram"' in markup
+    assert 'instagramLink.href = `https://instagram.com/${encodeURIComponent(instagramHandle)}`' in gallery
