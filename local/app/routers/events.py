@@ -567,259 +567,31 @@ async def upload_card_template(
     db: Session = Depends(get_db),
 ):
     raise HTTPException(404, "Card templates are no longer supported")
-    event = db.get(Event, event_id)
-    if not event:
-        raise HTTPException(404, "Event not found")
-    if not (template.filename or "").lower().endswith(".png"):
-        raise HTTPException(415, "เทมเพลตการ์ดต้องเป็นไฟล์ PNG โปร่งใส")
-    content = await template.read(8 * 1024 * 1024 + 1)
-    if len(content) > 8 * 1024 * 1024:
-        raise HTTPException(413, "ไฟล์เทมเพลตต้องมีขนาดไม่เกิน 8 MB")
-    try:
-        with Image.open(BytesIO(content)) as source:
-            if source.format != "PNG":
-                raise HTTPException(415, "รองรับเฉพาะเทมเพลต PNG")
-            if min(source.size) < 300 or max(source.size) > 5000 or source.width >= source.height:
-                raise HTTPException(422, "เทมเพลตต้องเป็นแนวตั้ง ขนาด 300–5000 พิกเซล และสูงกว่ากว้าง")
-            source.load()
-            rgba = source.convert("RGBA")
-            preview = rgba.resize((100, 100))
-            alpha = preview.getchannel("A")
-            preview_pixels = preview.load()
-            transparent_slots = []
-            white_slots = []
-            for cy in (.2425,.4325,.6225,.8125):
-                sample = alpha.crop((35, round((cy-.05)*100), 65, round((cy+.05)*100)))
-                transparent_slots.append(sum(value < 40 for value in sample.getdata()) >= sample.width * sample.height * .6)
-                x0, x1 = 35, 65
-                y0, y1 = round((cy-.05)*100), round((cy+.05)*100)
-                white_count = sum(
-                    preview_pixels[x, y][3] >= 240
-                    and min(preview_pixels[x, y][:3]) >= 248
-                    for y in range(y0, y1) for x in range(x0, x1)
-                )
-                white_slots.append(white_count >= (x1-x0)*(y1-y0)*.6)
-            if not all(transparent_slots) and not all(white_slots):
-                raise HTTPException(422, "เทมเพลตต้องมี 4 ช่องภาพโปร่งใสเรียงลงมาตรงกลาง หรือช่องสีขาวที่ระบบจะตัดให้อัตโนมัติ")
-            if all(white_slots):
-                # Canva exports from plans without transparent PNG export can use a white page.
-                # Remove the white page, then cut the four fixed photo apertures to alpha.
-                red, green, blue = rgba.convert("RGB").split()
-                white_mask = ImageChops.darker(ImageChops.darker(red, green), blue).point(lambda value: 255 if value >= 252 else 0)
-                rgba.putalpha(ImageChops.multiply(rgba.getchannel("A"), ImageChops.invert(white_mask)))
-                cutouts = rgba.getchannel("A")
-                for index in range(4):
-                    top = .16 + index * .19
-                    cutouts.paste(0, (round(.125*rgba.width), round((top+.005)*rgba.height), round(.875*rgba.width), round((top+.160)*rgba.height)))
-                rgba.putalpha(cutouts)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(422, "อ่านไฟล์ PNG ไม่ได้ กรุณาเลือกเทมเพลตที่ถูกต้อง") from exc
-
-    template_path = Path(event.root_path) / "CACHE" / "card-template.png"
-    template_path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = template_path.with_suffix(".tmp.png")
-    rgba.save(temp_path, format="PNG", optimize=True)
-    temp_path.replace(template_path)
-    gallery = gallery_settings(event)
-    gallery["card_maker_enabled"] = enabled
-    gallery["card_template_name"] = Path((template.filename or "การ์ด.png").replace("\\", "/")).name[:160]
-    event.gallery_json = json.dumps(gallery, ensure_ascii=False)
-    if cloud_sync_enabled():
-        enqueue_unique_job(db, event.id, "SYNC_EVENT", priority=40)
-        enqueue_unique_job(db, event.id, "SYNC_CARD_TEMPLATE", priority=45)
-    db.commit()
-    return {"ok": True, "filename": gallery["card_template_name"], "width": rgba.width, "height": rgba.height}
 
 
 @router.get("/{event_id}/photo-strip")
 def get_photo_strip_settings(event_id: str, db: Session = Depends(get_db)):
     raise HTTPException(404, "Photo Strip is no longer supported")
-    event = db.get(Event, event_id)
-    if not event:
-        raise HTTPException(404, "Event not found")
-    gallery = gallery_settings(event)
-    config = gallery.get("photo_strip") if isinstance(gallery.get("photo_strip"), dict) else {}
-    themes = config.get("themes") if isinstance(config.get("themes"), list) else []
-    result = []
-    for theme in themes:
-        if not isinstance(theme, dict):
-            continue
-        item = dict(theme)
-        layouts = item.get("layouts") if isinstance(item.get("layouts"), dict) else {}
-        for count in PHOTO_STRIP_COUNTS:
-            layout = layouts.get(str(count)) if isinstance(layouts.get(str(count)), dict) else {}
-            layout["asset_present"] = (Path(event.root_path) / "CACHE" / "photo-strip" / item["id"] / f"{count}.png").is_file()
-            layouts[str(count)] = layout
-        item["layouts"] = layouts
-        result.append(item)
-    return {"enabled": bool(config.get("enabled")), "active_theme_id": str(config.get("active_theme_id") or ""), "themes": result}
 
 
 @router.get("/{event_id}/photo-strip/themes/{theme_id}/layouts/{photo_count}.png")
 def preview_photo_strip_layout(event_id: str, theme_id: str, photo_count: int, db: Session = Depends(get_db)):
     raise HTTPException(404, "Photo Strip is no longer supported")
-    event = db.get(Event, event_id)
-    if not event:
-        raise HTTPException(404, "Event not found")
-    if photo_count not in PHOTO_STRIP_COUNTS:
-        raise HTTPException(404, "Photo Strip layout not found")
-    gallery = gallery_settings(event)
-    config = gallery.get("photo_strip") if isinstance(gallery.get("photo_strip"), dict) else {}
-    themes = config.get("themes") if isinstance(config.get("themes"), list) else []
-    theme = next((item for item in themes if isinstance(item, dict) and item.get("id") == theme_id), None)
-    if not theme or not theme.get("layouts", {}).get(str(photo_count), {}).get("template_name"):
-        raise HTTPException(404, "Photo Strip layout not found")
-    path = Path(event.root_path) / "CACHE" / "photo-strip" / theme_id / f"{photo_count}.png"
-    if not path.is_file():
-        raise HTTPException(404, "Photo Strip layout file not found")
-    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=60"})
 
 
 @router.put("/{event_id}/photo-strip")
 def update_photo_strip_settings(event_id: str, payload: dict, db: Session = Depends(get_db)):
     raise HTTPException(404, "Photo Strip is no longer supported")
-    event = db.get(Event, event_id)
-    if not event:
-        raise HTTPException(404, "Event not found")
-    incoming_themes = payload.get("themes")
-    if not isinstance(incoming_themes, list) or len(incoming_themes) > 20:
-        raise HTTPException(422, "ธีมต้องเป็นรายการไม่เกิน 20 ธีม")
-    gallery = gallery_settings(event)
-    prior = gallery.get("photo_strip") if isinstance(gallery.get("photo_strip"), dict) else {}
-    old_themes = {str(item.get("id")): item for item in prior.get("themes", []) if isinstance(item, dict) and item.get("id")}
-    themes = [normalize_photo_strip_theme(item, old_themes.get(str(item.get("id")))) for item in incoming_themes]
-    if len({item["id"] for item in themes}) != len(themes):
-        raise HTTPException(422, "รหัสธีมซ้ำกัน")
-    active_theme_id = str(payload.get("active_theme_id") or "")
-    enabled = payload.get("enabled", False)
-    if not isinstance(enabled, bool):
-        raise HTTPException(422, "สถานะ Photo Strip ต้องเป็น true หรือ false")
-    active_theme = next((item for item in themes if item["id"] == active_theme_id), None)
-    if active_theme_id and not active_theme:
-        raise HTTPException(422, "ไม่พบธีมที่เลือก")
-    if enabled:
-        if not active_theme:
-            raise HTTPException(422, "เลือกธีมก่อนเปิดใช้งาน Photo Strip")
-        for count in PHOTO_STRIP_COUNTS:
-            asset = Path(event.root_path) / "CACHE" / "photo-strip" / active_theme_id / f"{count}.png"
-            if not asset.is_file():
-                raise HTTPException(422, f"อัปโหลดไฟล์ Layout {count} ภาพให้ครบก่อนเปิดใช้งาน")
-    gallery["photo_strip"] = {"enabled": enabled, "active_theme_id": active_theme_id, "themes": themes}
-    event.gallery_json = json.dumps(gallery, ensure_ascii=False)
-    if cloud_sync_enabled():
-        enqueue_unique_job(db, event.id, "SYNC_EVENT", priority=40)
-    db.commit()
-    return {"ok": True, **gallery["photo_strip"]}
 
 
 @router.delete("/{event_id}/photo-strip/themes/{theme_id}")
 def delete_photo_strip_theme(event_id: str, theme_id: str, db: Session = Depends(get_db)):
     raise HTTPException(404, "Photo Strip is no longer supported")
-    event = db.get(Event, event_id)
-    if not event:
-        raise HTTPException(404, "Event not found")
-    gallery = gallery_settings(event)
-    config = gallery.get("photo_strip") if isinstance(gallery.get("photo_strip"), dict) else {}
-    themes = config.get("themes") if isinstance(config.get("themes"), list) else []
-    if not any(isinstance(theme, dict) and theme.get("id") == theme_id for theme in themes):
-        raise HTTPException(404, "ไม่พบธีม Photo Strip")
-    config["themes"] = [theme for theme in themes if not isinstance(theme, dict) or theme.get("id") != theme_id]
-    if config.get("active_theme_id") == theme_id:
-        config["active_theme_id"] = config["themes"][0]["id"] if config["themes"] else ""
-        config["enabled"] = False
-    gallery["photo_strip"] = config
-    event.gallery_json = json.dumps(gallery, ensure_ascii=False)
-    theme_dir = Path(event.root_path) / "CACHE" / "photo-strip" / theme_id
-    if theme_dir.is_dir():
-        shutil.rmtree(theme_dir)
-    if cloud_sync_enabled():
-        enqueue_unique_job(db, event.id, "SYNC_EVENT", priority=40)
-        for photo_count in PHOTO_STRIP_COUNTS:
-            db.add(Job(event_id=event.id, type="DELETE_PHOTO_STRIP_ASSET", priority=45, payload_json=json.dumps({"theme_id": theme_id, "photo_count": photo_count})))
-    db.commit()
-    return {"ok": True, "theme_id": theme_id}
 
 
 @router.post("/{event_id}/photo-strip/themes/{theme_id}/layouts/{photo_count}")
 async def upload_photo_strip_layout(event_id: str, theme_id: str, photo_count: int, template: UploadFile = File(...), db: Session = Depends(get_db)):
     raise HTTPException(404, "Photo Strip is no longer supported")
-    event = db.get(Event, event_id)
-    if not event:
-        raise HTTPException(404, "Event not found")
-    if photo_count not in PHOTO_STRIP_COUNTS:
-        raise HTTPException(422, "Photo Strip Layout รองรับ 2, 3 หรือ 4 ภาพ")
-    if not (template.filename or "").lower().endswith(".png"):
-        raise HTTPException(415, "เทมเพลต Layout ต้องเป็น PNG")
-    content = await template.read(8 * 1024 * 1024 + 1)
-    if len(content) > 8 * 1024 * 1024:
-        raise HTTPException(413, "ไฟล์เทมเพลตต้องไม่เกิน 8 MB")
-    gallery = gallery_settings(event)
-    config = gallery.get("photo_strip") if isinstance(gallery.get("photo_strip"), dict) else {}
-    themes = config.get("themes") if isinstance(config.get("themes"), list) else []
-    theme = next((item for item in themes if isinstance(item, dict) and item.get("id") == theme_id), None)
-    if not theme:
-        raise HTTPException(404, "ไม่พบธีม Photo Strip")
-    layout = theme.get("layouts", {}).get(str(photo_count), {})
-    slots = layout.get("slots") if isinstance(layout, dict) else None
-    if not isinstance(slots, list) or len(slots) != photo_count:
-        raise HTTPException(422, "กำหนดช่องภาพของ Layout ให้ครบก่อนอัปโหลด")
-    try:
-        with Image.open(BytesIO(content)) as source:
-            if source.format != "PNG" or min(source.size) < 300 or max(source.size) > 5000 or source.width >= source.height:
-                raise HTTPException(422, "เทมเพลตต้องเป็น PNG แนวตั้ง ขนาด 300–5000 พิกเซล")
-            source.load()
-            rgba = source.convert("RGBA")
-            small = rgba.resize((100, 100))
-            pixels = small.load()
-            alpha = small.getchannel("A")
-            transparent_ok, white_ok = [], []
-            for slot in slots:
-                x, y, width, height = (slot[key] for key in ("x", "y", "width", "height"))
-                x0, x1 = max(0, round((x + width*.35)*100)), min(100, round((x + width*.65)*100))
-                y0, y1 = max(0, round((y + height*.35)*100)), min(100, round((y + height*.65)*100))
-                if x1 <= x0 or y1 <= y0:
-                    raise HTTPException(422, "พื้นที่ช่องภาพเล็กเกินไป")
-                sample = alpha.crop((x0, y0, x1, y1))
-                area = (x1-x0)*(y1-y0)
-                transparent_ok.append(sum(value < 40 for value in sample.getdata()) >= area*.6)
-                white_count = sum(pixels[px, py][3] >= 240 and min(pixels[px, py][:3]) >= 248 for py in range(y0, y1) for px in range(x0, x1))
-                white_ok.append(white_count >= area*.6)
-            if not all(transparent_ok) and not all(white_ok):
-                raise HTTPException(422, f"Layout {photo_count} ต้องมีช่องภาพโปร่งใสหรือช่องสีขาวครบ {photo_count} ช่องตามตำแหน่งที่กำหนด")
-            if all(white_ok):
-                red, green, blue = rgba.convert("RGB").split()
-                white_mask = ImageChops.darker(ImageChops.darker(red, green), blue).point(lambda value: 255 if value >= 252 else 0)
-                rgba.putalpha(ImageChops.multiply(rgba.getchannel("A"), ImageChops.invert(white_mask)))
-                cutouts = rgba.getchannel("A")
-                for slot in slots:
-                    x0 = round((slot["x"] + slot["width"]*.02)*rgba.width)
-                    y0 = round((slot["y"] + slot["height"]*.02)*rgba.height)
-                    x1 = round((slot["x"] + slot["width"]*.98)*rgba.width)
-                    y1 = round((slot["y"] + slot["height"]*.98)*rgba.height)
-                    cutouts.paste(0, (x0, y0, x1, y1))
-                rgba.putalpha(cutouts)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(422, "อ่านไฟล์เทมเพลต PNG ไม่ได้") from exc
-
-    destination = Path(event.root_path) / "CACHE" / "photo-strip" / theme_id
-    destination.mkdir(parents=True, exist_ok=True)
-    file_path = destination / f"{photo_count}.png"
-    temp_path = file_path.with_suffix(".tmp.png")
-    rgba.save(temp_path, format="PNG", optimize=True)
-    temp_path.replace(file_path)
-    layout["template_name"] = Path((template.filename or "template.png").replace("\\", "/")).name[:160]
-    theme["layouts"][str(photo_count)] = layout
-    gallery["photo_strip"] = config
-    event.gallery_json = json.dumps(gallery, ensure_ascii=False)
-    if cloud_sync_enabled():
-        enqueue_unique_job(db, event.id, "SYNC_EVENT", priority=40)
-        db.add(Job(event_id=event.id, type="SYNC_PHOTO_STRIP_ASSET", priority=45, payload_json=json.dumps({"theme_id": theme_id, "photo_count": photo_count})))
-    db.commit()
-    return {"ok": True, "theme_id": theme_id, "photo_count": photo_count, "filename": layout["template_name"], "width": rgba.width, "height": rgba.height}
 
 
 @router.post("/{event_id}/start")

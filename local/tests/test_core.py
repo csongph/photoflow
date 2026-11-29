@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from sqlalchemy import create_engine, inspect, text
@@ -318,3 +319,21 @@ def test_photobooth_frame_preserves_artwork_aspect_ratio(tmp_path: Path):
     assert result.size == (600, 400)
     assert result.getpixel((10, 10))[0] > result.getpixel((10, 10))[1]
     assert result.getpixel((300, 150)) == (255, 255, 255)
+
+
+def test_retired_gallery_routes_have_no_unreachable_bodies():
+    root = Path(__file__).resolve().parents[2]
+    targets = {
+        root / "local/app/routers/events.py": {
+            "upload_card_template", "get_photo_strip_settings", "preview_photo_strip_layout",
+            "update_photo_strip_settings", "delete_photo_strip_theme", "upload_photo_strip_layout",
+        },
+        root / "local/app/routers/gallery.py": {"card_template", "photo_strip_template"},
+        root / "cloud/app/routers/gallery.py": {"card_template", "photo_strip_template"},
+    }
+    for path, names in targets.items():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        functions = {node.name: node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        for name in names:
+            assert len(functions[name].body) == 1
+            assert isinstance(functions[name].body[0], ast.Raise)

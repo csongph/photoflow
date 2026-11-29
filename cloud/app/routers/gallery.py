@@ -289,40 +289,11 @@ def gallery(public_id: str, request: Request, db: Session = Depends(get_db), res
 @router.get("/{public_id}/card-template.png")
 def card_template(public_id: str, request: Request, db: Session = Depends(get_db)):
     raise HTTPException(404, "Card maker is no longer supported")
-    event = db.query(Event).filter(Event.public_id == public_id).first()
-    if not event:
-        raise HTTPException(404, "Gallery not found")
-    settings = db.get(GallerySettings, event.id)
-    if settings and not settings.enabled:
-        raise HTTPException(404, "Gallery is closed")
-    if not has_gallery_access(event, request):
-        require_gallery_access(event)
-    template = db.get(CardTemplate, event.id)
-    if not settings or not settings.allow_download or not settings.card_maker_enabled or not settings.card_template_name or not template:
-        raise HTTPException(404, "Card maker is disabled")
-    return Response(content=template.image_data, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @router.get("/{public_id}/photo-strip/{theme_id}/{photo_count}.png")
 def photo_strip_template(public_id: str, theme_id: str, photo_count: int, request: Request, db: Session = Depends(get_db)):
     raise HTTPException(404, "Photo Strip is no longer supported")
-    event = db.query(Event).filter(Event.public_id == public_id).first()
-    if not event:
-        raise HTTPException(404, "Gallery not found")
-    settings = db.get(GallerySettings, event.id)
-    if settings and not settings.enabled:
-        raise HTTPException(404, "Gallery is closed")
-    if not has_gallery_access(event, request):
-        require_gallery_access(event)
-    config = photo_strip_config(settings.photo_strip_config_json if settings else "{}")
-    if not settings or not settings.allow_download or not settings.photo_strip_enabled or not config.get("enabled"):
-        raise HTTPException(404, "Photo Strip is disabled")
-    if photo_count not in (2, 3, 4) or theme_id != config.get("active_theme_id"):
-        raise HTTPException(404, "Photo Strip layout not found")
-    row = db.query(PhotoStripAsset).filter_by(event_id=event.id, theme_id=theme_id, photo_count=photo_count).first()
-    if not row:
-        raise HTTPException(404, "Photo Strip layout asset not found")
-    return Response(content=row.image_data, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
 
 
 @router.get("/{public_id}/qr.png")

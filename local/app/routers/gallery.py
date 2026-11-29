@@ -217,16 +217,6 @@ def gallery(public_id: str, request: Request, db: Session = Depends(get_db), res
 @router.get("/{public_id}/card-template.png")
 def card_template(public_id: str, request: Request, db: Session = Depends(get_db)):
     raise HTTPException(404, "Card maker is no longer supported")
-    event = event_by_public_id(db, public_id)
-    if not has_gallery_access(event, request):
-        require_gallery_access(event)
-    settings = gallery_settings(event)
-    if not settings.get("card_maker_enabled") or not settings.get("allow_download", True):
-        raise HTTPException(404, "Card maker is disabled")
-    path = Path(event.root_path) / "CACHE" / "card-template.png"
-    if not path.is_file():
-        raise HTTPException(404, "Card template not found")
-    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @router.get("/{public_id}/qr.png")
@@ -340,19 +330,3 @@ def download_links(public_id: str, request: Request, db: Session = Depends(get_d
 @router.get("/{public_id}/photo-strip/{theme_id}/{photo_count}.png")
 def photo_strip_template(public_id: str, theme_id: str, photo_count: int, request: Request, db: Session = Depends(get_db)):
     raise HTTPException(404, "Photo Strip is no longer supported")
-    event = event_by_public_id(db, public_id)
-    if not has_gallery_access(event, request):
-        require_gallery_access(event)
-    settings = gallery_settings(event)
-    strip = settings.get("photo_strip") if isinstance(settings.get("photo_strip"), dict) else {}
-    if not strip.get("enabled") or not settings.get("allow_download", True):
-        raise HTTPException(404, "Photo Strip is disabled")
-    if photo_count not in (2, 3, 4) or theme_id != strip.get("active_theme_id"):
-        raise HTTPException(404, "Photo Strip layout not found")
-    theme = next((item for item in strip.get("themes", []) if isinstance(item, dict) and item.get("id") == theme_id), None)
-    if not theme or not theme.get("layouts", {}).get(str(photo_count), {}).get("template_name"):
-        raise HTTPException(404, "Photo Strip layout is not configured")
-    path = Path(event.root_path) / "CACHE" / "photo-strip" / theme_id / f"{photo_count}.png"
-    if not path.is_file():
-        raise HTTPException(404, "Photo Strip layout asset not found")
-    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
