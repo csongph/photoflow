@@ -25,7 +25,7 @@ const html = (value) => String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&
 const safeImageUrl = value => {
   try {
     const url = new URL(String(value ?? ""), location.origin);
-    return url.origin === location.origin || url.protocol === "https:" ? url.href : "";
+    return url.origin === location.origin ? url.href : "";
   } catch { return ""; }
 };
 const safeLinkUrl = value => {
@@ -158,7 +158,7 @@ async function openKioskModal(name, qrSrc, eventId) {
       </div>
       <div class="kiosk-heading"><span>CS.BXXM STUDIO</span><b>${html(name || "Photo Booth Live Gallery")}</b></div>
       <aside class="kiosk-floating-qr">
-        <div class="kiosk-qr-wrap"><img src="${qrSrc}" alt="QR Code สำหรับเปิดรูปภาพทั้งหมดของงาน"></div>
+        <div class="kiosk-qr-wrap"><img src="${html(safeImageUrl(qrSrc))}" alt="QR Code สำหรับเปิดรูปภาพทั้งหมดของงาน"></div>
         <strong>สแกน QR Code เพื่อดาวน์โหลดรูปภาพ</strong>
       </aside>
       <div class="kiosk-controls">
@@ -415,7 +415,7 @@ async function showQr(id, url, name = "") {
 async function loadPreflight(id) {
   const data = await api(`/api/events/${id}/preflight`);
   const driveFix = data.failed.some(c => c.key === "google_drive") ? `<div class="row" style="margin-top:12px"><a class="button secondary" href="/settings">Connect Google Drive</a><button class="secondary" onclick='disableDriveRequirement(${jsArg(id)})'>Start without Google Drive</button></div>` : "";
-  $("#preflight").innerHTML = `<div class="preflight-grid">${data.checks.map(c => `<div class="preflight-item ${c.ok ? "ok" : "fail"}"><b>${c.ok ? "PASS" : "FIX"}</b><span>${checkLabels[c.key] || c.key.replaceAll("_"," ")}</span><small>${c.message}</small></div>`).join("")}</div>${driveFix}`;
+  $("#preflight").innerHTML = `<div class="preflight-grid">${data.checks.map(c => `<div class="preflight-item ${c.ok ? "ok" : "fail"}"><b>${c.ok ? "PASS" : "FIX"}</b><span>${html(checkLabels[c.key] || c.key.replaceAll("_"," "))}</span><small>${html(c.message)}</small></div>`).join("")}</div>${driveFix}`;
 }
 async function shareGallery(url, name) {
   const text = `รูปภาพงาน ${name}\nเปิด Gallery และดาวน์โหลดรูปได้ที่:\n${url}`;
@@ -736,7 +736,7 @@ async function retryPhotoboothFrame(eventId) {
     const results = await uploadSelectedPhotoboothFrames(eventId, files);
     const reprocessed = await api(`/api/events/${eventId}/photos/reprocess`, { method: "POST" });
     const orientationNote = results.length === 1 ? " · รูปอีกแนวจะแสดงโดยไม่ใส่กรอบเพื่อรักษาสัดส่วน" : "";
-    status.innerHTML = `<div class="frame-upload-success">อัปโหลดกรอบ${results.map(item => `${item.orientation} ${item.width} × ${item.height} px`).join(" และ ")} สำเร็จ · ส่งรูปเก่า ${reprocessed.queued} รูปกลับไปประมวลผลแล้ว${orientationNote}</div>`;
+    status.innerHTML = `<div class="frame-upload-success">อัปโหลดกรอบ${results.map(item => `${html(item.orientation)} ${html(item.width)} × ${html(item.height)} px`).join(" และ ")} สำเร็จ · ส่งรูปเก่า ${html(reprocessed.queued)} รูปกลับไปประมวลผลแล้ว${html(orientationNote)}</div>`;
   } catch (err) {
     status.innerHTML = `<div class="frame-upload-error">อัปโหลดไม่สำเร็จ: ${html(err.message)} <button type="button" class="secondary" onclick='retryPhotoboothFrame(${jsArg(eventId)})'>ลองอีกครั้ง</button></div>`;
   }
@@ -989,14 +989,14 @@ async function loadLocalFolders(path = "") {
   const target = path || "";
   const data = await api(`/api/settings/local-folders${target ? `?path=${encodeURIComponent(target)}` : ""}`);
   const current = data.current || "Computer";
-  $("#localFolderBrowser").innerHTML = `<div class="pathbox">${current}</div>
+  $("#localFolderBrowser").innerHTML = `<div class="pathbox">${html(current)}</div>
     <div class="row" style="margin:10px 0 12px">
       ${data.parent ? `<button type="button" class="secondary" onclick='loadLocalFolders(${jsArg(data.parent)})'>Up</button>` : ""}
       ${data.current && data.writable ? `<button type="button" onclick='setEventRootOption(${jsArg(data.current)})'>Use Current Folder</button>` : ""}
       ${data.current && data.can_create_child ? `<button type="button" class="secondary" onclick='createLocalFolder(${jsArg(data.current)})'>New Folder</button>` : ""}
       <span class="muted">${data.writable ? "เขียนไฟล์ได้" : data.current ? "โฟลเดอร์นี้ไม่มีสิทธิ์เขียน ให้เลือกโฟลเดอร์ย่อยหรือ Documents/Pictures แทน" : "เลือก drive หรือโฟลเดอร์ก่อน"}</span>
     </div>
-    <div class="folder-list">${data.folders.map(f => `<button type="button" class="folder-row" onclick='loadLocalFolders(${jsArg(f.path)})'><span>${f.name}</span><small>${f.path}</small></button>`).join("") || `<p class="muted">ไม่มีโฟลเดอร์ย่อย หรือระบบไม่มีสิทธิ์อ่าน</p>`}</div>`;
+    <div class="folder-list">${data.folders.map(f => `<button type="button" class="folder-row" onclick='loadLocalFolders(${jsArg(f.path)})'><span>${html(f.name)}</span><small>${html(f.path)}</small></button>`).join("") || `<p class="muted">ไม่มีโฟลเดอร์ย่อย หรือระบบไม่มีสิทธิ์อ่าน</p>`}</div>`;
 }
 
 async function createLocalFolder(parent) {
@@ -1087,7 +1087,7 @@ function photoReviewCard(eventId, p) {
   const ready = p.thumbnail && p.preview;
   const visible = p.published && !p.hidden;
   const status = p.hidden ? "HIDDEN" : p.published ? "PUBLISHED" : p.status;
-  const img = ready ? `<a href="${p.preview}" target="_blank"><img src="${p.thumbnail}" alt="${html(p.filename)}"></a>` : `<div class="review-placeholder">${html(p.status || "WAITING")}</div>`;
+  const img = ready ? `<a href="${html(safeLinkUrl(p.preview))}" target="_blank" rel="noopener"><img src="${html(safeImageUrl(p.thumbnail))}" alt="${html(p.filename)}"></a>` : `<div class="review-placeholder">${html(p.status || "WAITING")}</div>`;
   const publish = ready && !visible ? `<button type="button" onclick='publishPhoto(${jsArg(eventId)}, ${jsArg(p.id)})'>เผยแพร่</button>` : "";
   const hideLabel = p.hidden ? "แสดงรูป" : "ซ่อนรูป";
   const hide = ready ? `<button type="button" class="secondary" onclick='setPhotoHidden(${jsArg(eventId)}, ${jsArg(p.id)}, ${p.hidden ? "false" : "true"})'>${hideLabel}</button>` : "";
@@ -1145,10 +1145,10 @@ function renderDiagnostics(data) {
     const label = k.replace(/^package_/, "package: ").replaceAll("_"," ");
     const tone = v.status === "FAIL" ? "badtext" : v.status === "WARN" ? "warntext" : v.status === "OPTIONAL" ? "optionaltext" : "";
     const required = v.required ? "จำเป็น" : "ไม่บังคับ";
-    return `<div class="queue-line diag-line"><span><b>${label}</b><br><small class="muted">${html(v.message)}</small></span><span class="diag-status"><small>${required}</small><b class="${tone}">${v.status}</b></span></div>`;
+    return `<div class="queue-line diag-line"><span><b>${html(label)}</b><br><small class="muted">${html(v.message)}</small></span><span class="diag-status"><small>${required}</small><b class="${tone}">${html(v.status)}</b></span></div>`;
   }).join("");
-  $("#diagQueues").innerHTML = Object.entries(data.queues).map(([k,v]) => `<div class="queue-line"><span>${k.replaceAll("_"," ")}</span><b>${v}</b></div>`).join("");
-  $("#diagDb").innerHTML = Object.entries(data.database || {}).map(([k,v]) => `<div class="queue-line"><span>${k.replaceAll("_"," ")}</span><b>${v}</b></div>`).join("");
+  $("#diagQueues").innerHTML = Object.entries(data.queues).map(([k,v]) => `<div class="queue-line"><span>${html(k.replaceAll("_"," "))}</span><b>${html(v)}</b></div>`).join("");
+  $("#diagDb").innerHTML = Object.entries(data.database || {}).map(([k,v]) => `<div class="queue-line"><span>${html(k.replaceAll("_"," "))}</span><b>${html(v)}</b></div>`).join("");
 }
 async function runSystemTest() {
   const data = await api("/api/diagnostics/system-test", { method: "POST" });

@@ -40,6 +40,10 @@ def test_admin_dynamic_api_values_are_escaped_and_urls_validated():
     script = (ROOT / "local" / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
     assert "const safeImageUrl" in script
     assert "const safeLinkUrl" in script
+    assert "html(c.message)" in script
+    assert "html(f.path)" in script
+    assert "html(v.status)" in script
+    assert "html(safeImageUrl(p.thumbnail))" in script
     assert 'html(j.error || "No error")' in script
     assert 'html(e.root_path)' in script
     assert "navigator.clipboard.writeText('${url}')" not in script
