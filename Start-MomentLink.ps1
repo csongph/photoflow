@@ -37,14 +37,14 @@ $python = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
 if (!(Test-Path -LiteralPath $python)) {
   $systemPython = Get-Command python -ErrorAction SilentlyContinue
   if (!$systemPython) { Stop-WithError "Python 3.11+ not found. Install Python and retry." }
-  & $systemPython.Source -c "import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)"
+  & $systemPython.Source -c 'import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)'
   if ($LASTEXITCODE -ne 0) { Stop-WithError "Python 3.11 or newer is required" }
   Write-Host "Creating virtual environment..."
   & $systemPython.Source -m venv (Join-Path $PSScriptRoot ".venv")
   if ($LASTEXITCODE -ne 0) { Stop-WithError "Could not create .venv" }
 }
 if (!(Test-Path -LiteralPath $python)) { Stop-WithError "Virtual environment Python not found: $python" }
-& $python -c "import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)"
+& $python -c 'import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)'
 if ($LASTEXITCODE -ne 0) { Stop-WithError "The .venv Python must be 3.11+. Recreate .venv and retry." }
 Write-Host "[OK] Python virtual environment ready" -ForegroundColor Green
 
