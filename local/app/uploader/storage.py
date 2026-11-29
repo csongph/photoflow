@@ -150,19 +150,25 @@ class GoogleDriveProvider:
             if response.status_code >= 400:
                 raise RuntimeError(f"Google Drive upload failed: {response.text[:500]}")
             data = response.json()
-            permission = client.post(
-                DRIVE_PERMISSIONS_URL.format(file_id=data["id"]),
-                headers={**headers, "Content-Type": "application/json"},
-                json={"role": "reader", "type": "anyone"},
-            )
-            if permission.status_code >= 400:
-                raise RuntimeError(f"Google Drive sharing failed: {permission.text[:500]}")
         file_id = data["id"]
         return {
             "id": file_id,
             "web_view_link": data.get("webViewLink") or f"https://drive.google.com/file/d/{file_id}/view",
             "download_link": data.get("webContentLink") or f"https://drive.google.com/uc?export=download&id={file_id}",
         }
+
+    def ensure_public_permission(self, file_id: str) -> None:
+        access_token = self.access_token()
+        headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
+        with httpx.Client(timeout=30) as client:
+            response = client.post(
+                DRIVE_PERMISSIONS_URL.format(file_id=file_id),
+                headers=headers,
+                json={"role": "reader", "type": "anyone"},
+            )
+        # Drive may report that an anyone permission already exists after a retry.
+        if response.status_code >= 400 and response.status_code != 409:
+            raise RuntimeError(f"Google Drive sharing failed: {response.text[:500]}")
 
 
 def env_provider(refresh_token: str | None, root_folder_name: str = "CS.BXXM Events") -> GoogleDriveProvider:

@@ -786,6 +786,9 @@ def test_successful_drive_upload_queues_auto_publish(tmp_path: Path, monkeypatch
         def upload_file(self, local_path, remote_key, mime_type):
             return {"id": "uploaded-drive-id"}
 
+        def ensure_public_permission(self, file_id):
+            assert file_id == "uploaded-drive-id"
+
     monkeypatch.setattr("local.app.queue.worker.env_provider", lambda refresh_token, root_folder: FakeProvider())
     monkeypatch.setattr("local.app.queue.worker.sync_photo", lambda event, photo, **kwargs: True)
 
@@ -850,6 +853,48 @@ def test_successful_drive_upload_queues_auto_publish(tmp_path: Path, monkeypatch
         assert photo.published is True
         assert photo.status == "PUBLISHED"
         assert publish_job.state == "PROCESSED"
+
+
+def test_drive_permission_retry_does_not_upload_file_twice(tmp_path: Path, monkeypatch):
+    reset_db()
+    event = make_event(tmp_path)
+    variant = Path(event.root_path) / "FINISHED" / "permission.jpg"
+    variant.write_bytes(b"image")
+    calls = {"upload": 0, "permission": 0}
+
+    class FakeProvider:
+        name = "google_drive"
+        configured = True
+
+        def upload_file(self, local_path, remote_key, mime_type):
+            calls["upload"] += 1
+            return {"id": "drive-id-once"}
+
+        def ensure_public_permission(self, file_id):
+            calls["permission"] += 1
+            assert file_id == "drive-id-once"
+            if calls["permission"] == 1:
+                raise RuntimeError("temporary permission failure")
+
+    monkeypatch.setattr("local.app.queue.worker.env_provider", lambda refresh_token, root_folder: FakeProvider())
+    with SessionLocal() as db:
+        photo = Photo(event_id=event.id, capture_id="permission", filename="permission.jpg", original_path=str(variant), checksum="p" * 64)
+        db.add(photo)
+        db.flush()
+        upload = Upload(event_id=event.id, photo_id=photo.id, variant="finished", local_path=str(variant))
+        db.add(upload)
+        db.flush()
+        job = Job(event_id=event.id, photo_id=photo.id, type="UPLOAD_VARIANT", payload_json=json.dumps({"upload_id": upload.id}))
+        db.add(job)
+        db.commit()
+        worker = JobWorker(1)
+        with pytest.raises(RuntimeError, match="permission failure"):
+            worker._upload_variant(db, job)
+        db.refresh(upload)
+        assert upload.object_id == "drive-id-once"
+        assert upload.state == "UPLOADED"
+        worker._upload_variant(db, job)
+        assert calls == {"upload": 1, "permission": 2}
 
 
 def test_recover_jobs_requeues_in_progress(tmp_path: Path):

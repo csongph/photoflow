@@ -357,8 +357,7 @@ class JobWorker:
         upload = db.get(Upload, payload.get("upload_id"))
         if not upload:
             return
-        if upload.state == "UPLOADED" and upload.object_id:
-            return
+        already_uploaded = bool(upload.object_id)
         if not Path(upload.local_path).exists():
             raise RuntimeError("Variant file is missing")
         from ..routers.google import google_refresh_token
@@ -374,21 +373,28 @@ class JobWorker:
         event = db.get(Event, upload.event_id)
         photo = db.get(Photo, upload.photo_id)
         remote_key = drive_filename(event, upload)
-        upload.state = "UPLOADING"
-        db.commit()
+        result = {"id": upload.object_id} if already_uploaded else None
         try:
-            result = provider.upload_file(Path(upload.local_path), remote_key, "")
+            if not already_uploaded:
+                upload.state = "UPLOADING"
+                db.commit()
+                result = provider.upload_file(Path(upload.local_path), remote_key, "")
+                upload.object_id = result["id"]
+                upload.state = "UPLOADED"
+                upload.error = ""
+                db.commit()
+            assert result is not None
+            provider.ensure_public_permission(upload.object_id)
         except GoogleAuthorizationExpired as exc:
             token_setting = db.get(Setting, "google_refresh_token")
             if token_setting:
                 token_setting.value = ""
-            upload.state = "READY_TO_UPLOAD"
+            upload.state = "UPLOADED" if upload.object_id else "READY_TO_UPLOAD"
             upload.error = str(exc)
             db.commit()
             log.warning("Google Drive authorization expired; uploads paused until reconnect")
             return
         upload.state = "UPLOADED"
-        upload.object_id = result["id"]
         upload.error = ""
         all_gallery_files_uploaded = False
         if photo:
