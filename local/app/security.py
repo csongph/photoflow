@@ -131,6 +131,7 @@ def login_page(error: str = "") -> HTMLResponse:
     body {{
       margin: 0;
       min-height: 100vh;
+      min-height: 100dvh;
       display: grid;
       place-items: center;
       padding: 26px;
@@ -144,7 +145,8 @@ def login_page(error: str = "") -> HTMLResponse:
     main {{
       position: relative;
       width: min(1080px, 100%);
-      min-height: 640px;
+      min-height: min(640px, calc(100vh - 52px));
+      min-height: min(640px, calc(100dvh - 52px));
       display: grid;
       align-items: end;
       padding: 24px;
@@ -411,7 +413,7 @@ def login_page(error: str = "") -> HTMLResponse:
         <input id="password" name="password" type="hidden">
         <div class="pin-label"><span>Admin PIN</span><span>6 digits</span></div>
         <div class="pin-grid" aria-label="Admin PIN">
-          <input class="pin" inputmode="numeric" maxlength="1" autocomplete="one-time-code" autofocus>
+          <input class="pin" inputmode="numeric" maxlength="1" autocomplete="one-time-code">
           <input class="pin" inputmode="numeric" maxlength="1">
           <input class="pin" inputmode="numeric" maxlength="1">
           <input class="pin" inputmode="numeric" maxlength="1">
