@@ -2,14 +2,15 @@ from __future__ import annotations
 
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from sqlalchemy import create_engine, inspect, text
 
 from PIL import Image
 from PIL import ImageStat
 
 from local.app.processing.corrections import apply_natural_corrections
 from local.app.processing.pipeline import apply_photobooth_frame, fit_long_edge, open_source_image, save_jpeg_atomic
-from local.app.models import Event
-from local.app.database import engine
+from local.app.models import Event, Setting
+from local.app.database import SessionLocal, engine, init_db, migrate_sqlite_schema
 from local.app.routers.events import qr_png_bytes
 from local.app.token_crypto import decrypt_token, encrypt_token
 from local.app.security import make_session, valid_session
@@ -27,6 +28,43 @@ def test_sqlite_connections_use_wal_and_foreign_keys():
         assert connection.exec_driver_sql("PRAGMA journal_mode").scalar().lower() == "wal"
         assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
         assert connection.exec_driver_sql("PRAGMA busy_timeout").scalar() >= 1000
+    init_db()
+    with SessionLocal() as db:
+        assert db.get(Setting, "schema_version").value == "3"
+
+
+def test_sqlite_migration_adds_columns_to_legacy_tables(tmp_path: Path):
+    legacy_engine = create_engine(f"sqlite:///{tmp_path / 'legacy.sqlite'}")
+    with legacy_engine.begin() as connection:
+        connection.execute(text("CREATE TABLE events (id TEXT PRIMARY KEY)"))
+        connection.execute(text("CREATE TABLE photos (id TEXT PRIMARY KEY)"))
+        connection.execute(text("CREATE TABLE jobs (id TEXT PRIMARY KEY)"))
+        connection.execute(text("INSERT INTO jobs(id) VALUES ('old-job')"))
+        connection.execute(text("CREATE TABLE uploads (id TEXT PRIMARY KEY)"))
+    migrate_sqlite_schema(legacy_engine)
+    assert "publishing_paused" in {col["name"] for col in inspect(legacy_engine).get_columns("events")}
+    assert "published" in {col["name"] for col in inspect(legacy_engine).get_columns("photos")}
+    with legacy_engine.connect() as connection:
+        assert connection.execute(text("SELECT available_at FROM jobs WHERE id='old-job'")).scalar()
+    legacy_engine.dispose()
+
+
+def test_sqlite_handles_four_concurrent_writers():
+    if engine.dialect.name != "sqlite":
+        return
+    prefix = "concurrent-test-"
+
+    def write_batch(worker: int):
+        with SessionLocal() as db:
+            db.add_all([Setting(key=f"{prefix}{worker}-{index}", value="ok") for index in range(200)])
+            db.commit()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(write_batch, range(4)))
+    with SessionLocal() as db:
+        assert db.query(Setting).filter(Setting.key.like(f"{prefix}%")).count() == 800
+        db.query(Setting).filter(Setting.key.like(f"{prefix}%")).delete(synchronize_session=False)
+        db.commit()
 
 
 def test_qr_png_cache_returns_valid_shared_bytes_concurrently():
