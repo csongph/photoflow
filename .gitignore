@@ -11,6 +11,7 @@ __pycache__/
 *.db
 *.sqlite
 *.sqlite3
+*.sqlite*
 local/data/
 local/logs/
 local/events/

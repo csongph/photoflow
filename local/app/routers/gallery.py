@@ -5,6 +5,8 @@ import hashlib
 import hmac
 import os
 import time
+import io
+from functools import lru_cache
 from datetime import timezone
 from threading import Lock
 from pathlib import Path
@@ -16,6 +18,8 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..models import Event, Photo, Upload
+from ..security import _secret
+from ..security import gallery_pin_matches
 from ..utils.public_url import public_gallery_url
 
 router = APIRouter(prefix="/api/gallery", tags=["local-gallery"])
@@ -23,8 +27,23 @@ PIN_COOKIE = "momentlink_gallery_access"
 PIN_TTL_SECONDS = 12 * 60 * 60
 PIN_ATTEMPTS = 8
 PIN_WINDOW_SECONDS = 300
+PIN_GLOBAL_ATTEMPTS = 400
 _pin_failures: dict[tuple[str, str], list[float]] = {}
+_pin_public_failures: dict[str, list[float]] = {}
 _pin_failures_lock = Lock()
+_qr_lock = Lock()
+
+
+@lru_cache(maxsize=512)
+def _qr_png_cached(url: str) -> bytes:
+    output = io.BytesIO()
+    qrcode.make(url).save(output, format="PNG")
+    return output.getvalue()
+
+
+def _qr_png(url: str) -> bytes:
+    with _qr_lock:
+        return _qr_png_cached(url)
 def drive_download_url(file_id: str) -> str:
     return f"https://drive.google.com/uc?export=download&id={file_id}"
 
@@ -56,14 +75,14 @@ def gallery_pin(event: Event) -> str:
 
 def pin_ok(event: Event, pin: str = "") -> bool:
     expected = gallery_pin(event)
-    return not expected or hmac.compare_digest(pin, expected)
+    return not expected or gallery_pin_matches(expected, pin)
 
 
 def pin_cookie_value(event: Event) -> str:
     expires = str(int(time.time()) + PIN_TTL_SECONDS)
-    secret = hashlib.sha256(event.id.encode()).hexdigest()
+    secret = hmac.new(_secret(), gallery_pin(event).encode("utf-8"), hashlib.sha256).digest()
     payload = f"{event.public_id}:{expires}"
-    signature = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    signature = hmac.new(secret, payload.encode(), hashlib.sha256).hexdigest()
     return f"{expires}.{signature}"
 
 
@@ -74,9 +93,9 @@ def cookie_pin_ok(event: Event, request: Request) -> bool:
             return False
         if int(expires) < int(time.time()):
             return False
-        secret = hashlib.sha256(event.id.encode()).hexdigest()
+        secret = hmac.new(_secret(), gallery_pin(event).encode("utf-8"), hashlib.sha256).digest()
         payload = f"{event.public_id}:{expires}"
-        expected = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+        expected = hmac.new(secret, payload.encode(), hashlib.sha256).hexdigest()
         return hmac.compare_digest(signature, expected)
     except (ValueError, TypeError):
         return False
@@ -89,21 +108,40 @@ def has_gallery_access(event: Event, request: Request) -> bool:
 
 
 def check_pin_rate(request: Request, public_id: str) -> int:
-    key = (request.client.host if request.client else "unknown", public_id)
+    key = (_client_ip(request), public_id)
     now = time.monotonic()
     with _pin_failures_lock:
+        for old_key, stamps in list(_pin_failures.items()):
+            fresh = [stamp for stamp in stamps if now - stamp < PIN_WINDOW_SECONDS]
+            if fresh:
+                _pin_failures[old_key] = fresh
+            else:
+                _pin_failures.pop(old_key, None)
+        global_attempts = [stamp for stamp in _pin_public_failures.get(public_id, []) if now - stamp < PIN_WINDOW_SECONDS]
+        if global_attempts:
+            _pin_public_failures[public_id] = global_attempts
+        else:
+            _pin_public_failures.pop(public_id, None)
         attempts = [stamp for stamp in _pin_failures.get(key, []) if now - stamp < PIN_WINDOW_SECONDS]
         _pin_failures[key] = attempts
+        if len(global_attempts) >= PIN_GLOBAL_ATTEMPTS:
+            return max(1, int(PIN_WINDOW_SECONDS - (now - global_attempts[0])))
         return max(1, int(PIN_WINDOW_SECONDS - (now - attempts[0]))) if len(attempts) >= PIN_ATTEMPTS else 0
 
 
 def record_pin_failure(request: Request, public_id: str) -> None:
-    key = (request.client.host if request.client else "unknown", public_id)
+    key = (_client_ip(request), public_id)
     now = time.monotonic()
     with _pin_failures_lock:
         attempts = [stamp for stamp in _pin_failures.get(key, []) if now - stamp < PIN_WINDOW_SECONDS]
         attempts.append(now)
         _pin_failures[key] = attempts
+        _pin_public_failures.setdefault(public_id, []).append(now)
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").split(",", 1)[0].strip()
+    return forwarded or (request.client.host if request.client else "unknown")
 
 
 def grant_pin_access(event: Event, request: Request, response: Response, pin: str) -> bool:
@@ -113,7 +151,7 @@ def grant_pin_access(event: Event, request: Request, response: Response, pin: st
         return True
     if not pin_ok(event, pin):
         return False
-    response.set_cookie(PIN_COOKIE, pin_cookie_value(event), max_age=PIN_TTL_SECONDS, httponly=True, secure=request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https", samesite="lax", path=f"/api/gallery/{event.public_id}")
+    response.set_cookie(PIN_COOKIE, pin_cookie_value(event), max_age=PIN_TTL_SECONDS, httponly=True, secure=request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https", samesite="lax", path="/")
     return True
 
 
@@ -128,7 +166,8 @@ def unlock_gallery(public_id: str, payload: dict, request: Request, response: Re
         record_pin_failure(request, public_id)
         raise HTTPException(403, "PIN ไม่ถูกต้อง")
     with _pin_failures_lock:
-        _pin_failures.pop((request.client.host if request.client else "unknown", public_id), None)
+        _pin_failures.pop((_client_ip(request), public_id), None)
+        _pin_public_failures.pop(public_id, None)
     return {"ok": True}
 
 
@@ -178,26 +217,12 @@ def gallery(public_id: str, request: Request, db: Session = Depends(get_db), res
 @router.get("/{public_id}/card-template.png")
 def card_template(public_id: str, request: Request, db: Session = Depends(get_db)):
     raise HTTPException(404, "Card maker is no longer supported")
-    event = event_by_public_id(db, public_id)
-    if not has_gallery_access(event, request):
-        require_gallery_access(event)
-    settings = gallery_settings(event)
-    if not settings.get("card_maker_enabled") or not settings.get("allow_download", True):
-        raise HTTPException(404, "Card maker is disabled")
-    path = Path(event.root_path) / "CACHE" / "card-template.png"
-    if not path.is_file():
-        raise HTTPException(404, "Card template not found")
-    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @router.get("/{public_id}/qr.png")
 def gallery_qr(public_id: str, db: Session = Depends(get_db)):
     event = event_by_public_id(db, public_id)
-    path = Path(event.root_path) / "CACHE" / "gallery_screen_qr.png"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    img = qrcode.make(public_gallery_url(db, event.public_id))
-    img.save(path)
-    return FileResponse(path, media_type="image/png")
+    return Response(content=_qr_png(public_gallery_url(db, event.public_id)), media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
 
 
 @router.get("/{public_id}/photos")
@@ -305,19 +330,3 @@ def download_links(public_id: str, request: Request, db: Session = Depends(get_d
 @router.get("/{public_id}/photo-strip/{theme_id}/{photo_count}.png")
 def photo_strip_template(public_id: str, theme_id: str, photo_count: int, request: Request, db: Session = Depends(get_db)):
     raise HTTPException(404, "Photo Strip is no longer supported")
-    event = event_by_public_id(db, public_id)
-    if not has_gallery_access(event, request):
-        require_gallery_access(event)
-    settings = gallery_settings(event)
-    strip = settings.get("photo_strip") if isinstance(settings.get("photo_strip"), dict) else {}
-    if not strip.get("enabled") or not settings.get("allow_download", True):
-        raise HTTPException(404, "Photo Strip is disabled")
-    if photo_count not in (2, 3, 4) or theme_id != strip.get("active_theme_id"):
-        raise HTTPException(404, "Photo Strip layout not found")
-    theme = next((item for item in strip.get("themes", []) if isinstance(item, dict) and item.get("id") == theme_id), None)
-    if not theme or not theme.get("layouts", {}).get(str(photo_count), {}).get("template_name"):
-        raise HTTPException(404, "Photo Strip layout is not configured")
-    path = Path(event.root_path) / "CACHE" / "photo-strip" / theme_id / f"{photo_count}.png"
-    if not path.is_file():
-        raise HTTPException(404, "Photo Strip layout asset not found")
-    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})

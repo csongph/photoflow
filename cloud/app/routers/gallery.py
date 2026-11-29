@@ -4,7 +4,11 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import time
+import asyncio
+import io
+from functools import lru_cache
 from datetime import timezone
 import tempfile
 from threading import Lock
@@ -26,15 +30,41 @@ PIN_COOKIE = "momentlink_gallery_access"
 PIN_TTL_SECONDS = 12 * 60 * 60
 PIN_ATTEMPTS = 8
 PIN_WINDOW_SECONDS = 300
+PIN_GLOBAL_ATTEMPTS = 400
 MAX_PHOTO_BYTES = 100 * 1024 * 1024
+DOWNLOAD_SEMAPHORE = asyncio.Semaphore(8)
 _pin_failures: dict[tuple[str, str], list[float]] = {}
+_pin_public_failures: dict[str, list[float]] = {}
 _pin_failures_lock = Lock()
+_COOKIE_SIGNING_SECRET = os.getenv("GALLERY_PIN_PEPPER", "").encode("utf-8") or secrets.token_bytes(32)
+_qr_lock = Lock()
+
+
+@lru_cache(maxsize=512)
+def _qr_png_cached(url: str) -> bytes:
+    output = io.BytesIO()
+    qrcode.make(url).save(output, format="PNG")
+    return output.getvalue()
+
+
+def _qr_png(url: str) -> bytes:
+    with _qr_lock:
+        return _qr_png_cached(url)
 
 
 def pin_ok(event: Event, pin: str = "") -> bool:
     if not event.pin_hash:
         return True
-    supplied = hashlib.sha256(pin.strip().encode("utf-8")).hexdigest()
+    value = pin.strip().encode("utf-8")
+    if event.pin_hash.startswith("hmac256$"):
+        pepper = os.getenv("GALLERY_PIN_PEPPER", "").encode("utf-8")
+        if not pepper:
+            return False
+        supplied = "hmac256$" + hmac.new(pepper, value, hashlib.sha256).hexdigest()
+    elif event.pin_hash.startswith("sha256$"):
+        supplied = "sha256$" + hashlib.sha256(value).hexdigest()
+    else:
+        supplied = hashlib.sha256(value).hexdigest()
     return hmac.compare_digest(event.pin_hash, supplied)
 
 
@@ -46,7 +76,8 @@ def require_gallery_access(event: Event, pin: str = "") -> None:
 def pin_cookie_value(public_id: str, pin_hash_value: str) -> str:
     expires = str(int(time.time()) + PIN_TTL_SECONDS)
     body = f"{public_id}:{expires}"
-    signature = hmac.new(pin_hash_value.encode(), body.encode(), hashlib.sha256).hexdigest()
+    key = hmac.new(_COOKIE_SIGNING_SECRET, pin_hash_value.encode("utf-8"), hashlib.sha256).digest()
+    signature = hmac.new(key, body.encode(), hashlib.sha256).hexdigest()
     return f"{expires}.{signature}"
 
 
@@ -58,7 +89,8 @@ def cookie_pin_ok(event: Event, token: str) -> bool:
         if int(expires) < int(time.time()):
             return False
         body = f"{event.public_id}:{expires}"
-        expected = hmac.new(event.pin_hash.encode(), body.encode(), hashlib.sha256).hexdigest()
+        key = hmac.new(_COOKIE_SIGNING_SECRET, event.pin_hash.encode("utf-8"), hashlib.sha256).digest()
+        expected = hmac.new(key, body.encode(), hashlib.sha256).hexdigest()
         return hmac.compare_digest(signature, expected)
     except (ValueError, TypeError):
         return False
@@ -71,23 +103,42 @@ def has_gallery_access(event: Event, request: Request) -> bool:
 
 
 def check_pin_rate(request: Request, public_id: str) -> int:
-    key = (request.client.host if request.client else "unknown", public_id)
+    key = (_client_ip(request), public_id)
     now = time.monotonic()
     with _pin_failures_lock:
+        for old_key, stamps in list(_pin_failures.items()):
+            fresh = [stamp for stamp in stamps if now - stamp < PIN_WINDOW_SECONDS]
+            if fresh:
+                _pin_failures[old_key] = fresh
+            else:
+                _pin_failures.pop(old_key, None)
+        global_attempts = [stamp for stamp in _pin_public_failures.get(public_id, []) if now - stamp < PIN_WINDOW_SECONDS]
+        if global_attempts:
+            _pin_public_failures[public_id] = global_attempts
+        else:
+            _pin_public_failures.pop(public_id, None)
         attempts = [stamp for stamp in _pin_failures.get(key, []) if now - stamp < PIN_WINDOW_SECONDS]
         _pin_failures[key] = attempts
+        if len(global_attempts) >= PIN_GLOBAL_ATTEMPTS:
+            return max(1, int(PIN_WINDOW_SECONDS - (now - global_attempts[0])))
         if len(attempts) >= PIN_ATTEMPTS:
             return max(1, int(PIN_WINDOW_SECONDS - (now - attempts[0])))
     return 0
 
 
 def record_pin_failure(request: Request, public_id: str) -> None:
-    key = (request.client.host if request.client else "unknown", public_id)
+    key = (_client_ip(request), public_id)
     now = time.monotonic()
     with _pin_failures_lock:
         attempts = [stamp for stamp in _pin_failures.get(key, []) if now - stamp < PIN_WINDOW_SECONDS]
         attempts.append(now)
         _pin_failures[key] = attempts
+        _pin_public_failures.setdefault(public_id, []).append(now)
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").split(",", 1)[0].strip()
+    return forwarded or (request.client.host if request.client else "unknown")
 
 
 def grant_pin_access(event: Event, request: Request, response: Response, pin: str) -> bool:
@@ -98,7 +149,7 @@ def grant_pin_access(event: Event, request: Request, response: Response, pin: st
     if not pin_ok(event, pin):
         return False
     is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
-    response.set_cookie(PIN_COOKIE, pin_cookie_value(event.public_id, event.pin_hash), max_age=PIN_TTL_SECONDS, httponly=True, secure=is_https, samesite="none" if is_https else "lax", path=f"/api/gallery/{event.public_id}")
+    response.set_cookie(PIN_COOKIE, pin_cookie_value(event.public_id, event.pin_hash), max_age=PIN_TTL_SECONDS, httponly=True, secure=is_https, samesite="none" if is_https else "lax", path="/")
     return True
 
 
@@ -118,7 +169,8 @@ def unlock_gallery(public_id: str, payload: dict, request: Request, response: Re
         record_pin_failure(request, public_id)
         raise HTTPException(403, "Gallery PIN is incorrect")
     with _pin_failures_lock:
-        _pin_failures.pop((request.client.host if request.client else "unknown", public_id), None)
+        _pin_failures.pop((_client_ip(request), public_id), None)
+        _pin_public_failures.pop(public_id, None)
     return {"ok": True}
 
 
@@ -237,40 +289,11 @@ def gallery(public_id: str, request: Request, db: Session = Depends(get_db), res
 @router.get("/{public_id}/card-template.png")
 def card_template(public_id: str, request: Request, db: Session = Depends(get_db)):
     raise HTTPException(404, "Card maker is no longer supported")
-    event = db.query(Event).filter(Event.public_id == public_id).first()
-    if not event:
-        raise HTTPException(404, "Gallery not found")
-    settings = db.get(GallerySettings, event.id)
-    if settings and not settings.enabled:
-        raise HTTPException(404, "Gallery is closed")
-    if not has_gallery_access(event, request):
-        require_gallery_access(event)
-    template = db.get(CardTemplate, event.id)
-    if not settings or not settings.allow_download or not settings.card_maker_enabled or not settings.card_template_name or not template:
-        raise HTTPException(404, "Card maker is disabled")
-    return Response(content=template.image_data, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @router.get("/{public_id}/photo-strip/{theme_id}/{photo_count}.png")
 def photo_strip_template(public_id: str, theme_id: str, photo_count: int, request: Request, db: Session = Depends(get_db)):
     raise HTTPException(404, "Photo Strip is no longer supported")
-    event = db.query(Event).filter(Event.public_id == public_id).first()
-    if not event:
-        raise HTTPException(404, "Gallery not found")
-    settings = db.get(GallerySettings, event.id)
-    if settings and not settings.enabled:
-        raise HTTPException(404, "Gallery is closed")
-    if not has_gallery_access(event, request):
-        require_gallery_access(event)
-    config = photo_strip_config(settings.photo_strip_config_json if settings else "{}")
-    if not settings or not settings.allow_download or not settings.photo_strip_enabled or not config.get("enabled"):
-        raise HTTPException(404, "Photo Strip is disabled")
-    if photo_count not in (2, 3, 4) or theme_id != config.get("active_theme_id"):
-        raise HTTPException(404, "Photo Strip layout not found")
-    row = db.query(PhotoStripAsset).filter_by(event_id=event.id, theme_id=theme_id, photo_count=photo_count).first()
-    if not row:
-        raise HTTPException(404, "Photo Strip layout asset not found")
-    return Response(content=row.image_data, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
 
 
 @router.get("/{public_id}/qr.png")
@@ -281,11 +304,8 @@ def gallery_qr(public_id: str, request: Request, db: Session = Depends(get_db)):
     settings = db.get(GallerySettings, event.id)
     if settings and not settings.enabled:
         raise HTTPException(404, "Gallery is closed")
-    cache_key = hashlib.sha256(public_id.encode("utf-8")).hexdigest()[:32]
-    path = Path(tempfile.gettempdir()) / f"momentlink_gallery_qr_{cache_key}.png"
-    img = qrcode.make(public_gallery_url(public_id, request))
-    img.save(path)
-    return FileResponse(path, media_type="image/png")
+    url = public_gallery_url(public_id, request)
+    return Response(content=_qr_png(url), media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
 
 
 @router.get("/{public_id}/photos")
@@ -327,8 +347,8 @@ def photos(public_id: str, request: Request, page: int = 1, page_size: int = 60,
 
 @router.get("/{public_id}/photos/{photo_id}/download")
 async def download_photo(public_id: str, photo_id: str, request: Request, response: Response, db: Session = Depends(get_db)):
-    photo = (
-        db.query(Photo)
+    photo_row = (
+        db.query(Photo.event_id, Photo.filename)
         .join(Event, Event.id == Photo.event_id)
         .filter(
             Event.public_id == public_id,
@@ -338,20 +358,21 @@ async def download_photo(public_id: str, photo_id: str, request: Request, respon
         )
         .first()
     )
-    if not photo:
+    if not photo_row:
         raise HTTPException(404, "Photo not found")
-    event = db.get(Event, photo.event_id)
+    event_id, photo_filename = photo_row
+    event = db.get(Event, event_id)
     if not event:
         raise HTTPException(404, "Gallery not found")
     if not has_gallery_access(event, request):
         require_gallery_access(event)
-    settings = db.get(GallerySettings, photo.event_id)
+    settings = db.get(GallerySettings, event_id)
     if settings and not settings.enabled:
         raise HTTPException(404, "Gallery is closed")
     if settings and not settings.allow_download:
         raise HTTPException(403, "Downloads are disabled")
     variants = db.query(PhotoVariant).filter(
-        PhotoVariant.photo_id == photo.id,
+        PhotoVariant.photo_id == photo_id,
         PhotoVariant.kind.in_(["finished", "preview", "thumbnail"]),
     ).all()
     variants_by_kind = {row.kind: row for row in variants}
@@ -362,40 +383,44 @@ async def download_photo(public_id: str, photo_id: str, request: Request, respon
         selected = [variants_by_kind["finished"], *[variants_by_kind[kind] for kind in ("preview", "thumbnail") if kind in variants_by_kind]]
     else:
         selected = [variants_by_kind[kind] for kind in ("preview", "thumbnail") if kind in variants_by_kind]
-    download_variants = [variant for variant in selected if variant.storage_provider == "google_drive" and variant.storage_object_id]
+    download_variants = [variant.storage_object_id for variant in selected if variant.storage_provider == "google_drive" and variant.storage_object_id]
     if not selected or not download_variants:
         raise HTTPException(404, "No processed photo variant is available")
+
+    filename = str(photo_filename)
+    db.close()
 
     temp = tempfile.NamedTemporaryFile(prefix="momentlink-photo-", suffix=".jpg", delete=False)
     download_path = temp.name
     temp.close()
     try:
-        async with httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(60, connect=15)) as client:
-            download_ok = False
-            last_storage_status = 0
-            for variant in download_variants:
-                try:
-                    with open(download_path, "wb") as output:
-                        total_bytes = 0
-                        async with client.stream("GET", drive_download_url(variant.storage_object_id)) as upstream:
-                            last_storage_status = upstream.status_code
-                            if upstream.status_code >= 400 or upstream.headers.get("content-type", "").lower().startswith("text/html"):
-                                continue
-                            async for chunk in upstream.aiter_bytes(1024 * 1024):
-                                total_bytes += len(chunk)
-                                if total_bytes > MAX_PHOTO_BYTES:
-                                    raise HTTPException(413, "Photo exceeds the 100 MB download limit")
-                                output.write(chunk)
-                    with open(download_path, "rb") as downloaded_file:
-                        signature = downloaded_file.read(12)
+        async with DOWNLOAD_SEMAPHORE:
+            async with httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(60, connect=15)) as client:
+                download_ok = False
+                last_storage_status = 0
+                for storage_object_id in download_variants:
+                    try:
+                        with open(download_path, "wb") as output:
+                            total_bytes = 0
+                            async with client.stream("GET", drive_download_url(storage_object_id)) as upstream:
+                                last_storage_status = upstream.status_code
+                                if upstream.status_code >= 400 or upstream.headers.get("content-type", "").lower().startswith("text/html"):
+                                    continue
+                                async for chunk in upstream.aiter_bytes(1024 * 1024):
+                                    total_bytes += len(chunk)
+                                    if total_bytes > MAX_PHOTO_BYTES:
+                                        raise HTTPException(413, "Photo exceeds the 100 MB download limit")
+                                    await asyncio.to_thread(output.write, chunk)
+                        with open(download_path, "rb") as downloaded_file:
+                            signature = await asyncio.to_thread(downloaded_file.read, 12)
                         if signature.startswith(b"\xff\xd8\xff") or signature[4:12] == b"ftypheic" or signature[4:12] == b"ftypheif":
                             download_ok = True
                             break
-                except httpx.HTTPError:
-                    continue
-            if not download_ok:
-                detail = f"File storage returned HTTP {last_storage_status}" if last_storage_status >= 400 else "Photo storage did not return a valid image"
-                raise HTTPException(502, detail)
+                    except httpx.HTTPError:
+                        continue
+                if not download_ok:
+                    detail = f"File storage returned HTTP {last_storage_status}" if last_storage_status >= 400 else "Photo storage did not return a valid image"
+                    raise HTTPException(502, detail)
     except HTTPException:
         if os.path.exists(download_path):
             os.unlink(download_path)
@@ -409,9 +434,9 @@ async def download_photo(public_id: str, photo_id: str, request: Request, respon
             os.unlink(download_path)
         raise
 
-    filename = quote(photo.filename, safe="")
-    ascii_filename = Path(photo.filename).name.encode("ascii", "ignore").decode("ascii") or "photoflow-photo.jpg"
-    headers = {"Content-Disposition": f'attachment; filename="{ascii_filename}"; filename*=UTF-8\'\'{filename}'}
+    encoded_filename = quote(filename, safe="")
+    ascii_filename = Path(filename).name.encode("ascii", "ignore").decode("ascii") or "photoflow-photo.jpg"
+    headers = {"Content-Disposition": f'attachment; filename="{ascii_filename}"; filename*=UTF-8\'\'{encoded_filename}'}
     return FileResponse(
         download_path,
         media_type="image/jpeg",

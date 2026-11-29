@@ -5,13 +5,14 @@ import hmac
 import json
 import os
 import re
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
 from PIL import Image
 from io import BytesIO
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from ..database import get_db
 from ..models import CardTemplate, Event, FaceSearchSession, GallerySettings, Photo, PhotoFace, PhotoStripAsset, PhotoVariant, SyncJob
@@ -25,6 +26,7 @@ def event_out(event: Event, settings: GallerySettings | None, *, include_photos:
         "name": event.name,
         "event_date": event.event_date,
         "description": event.description,
+        "updated_at": event.updated_at.isoformat() if event.updated_at else "",
         "pin_hash": event.pin_hash,
         "gallery_settings": {
             "pin_hash": event.pin_hash,
@@ -59,7 +61,12 @@ def event_out(event: Event, settings: GallerySettings | None, *, include_photos:
 
 def pin_hash(value: str) -> str:
     value = value.strip()
-    return hashlib.sha256(value.encode("utf-8")).hexdigest() if value else ""
+    if not value:
+        return ""
+    pepper = os.getenv("GALLERY_PIN_PEPPER", "").encode("utf-8")
+    if pepper:
+        return "hmac256$" + hmac.new(pepper, value.encode("utf-8"), hashlib.sha256).hexdigest()
+    return "sha256$" + hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def _photo_strip_config(raw: str | None) -> dict:
@@ -81,7 +88,11 @@ def require_sync_token(authorization: str = Header("")) -> None:
     expected = os.getenv("CLOUD_SYNC_TOKEN", "").strip()
     if not expected:
         raise HTTPException(503, "Cloud sync token is not configured")
-    if not hmac.compare_digest(authorization, f"Bearer {expected}"):
+    try:
+        authorized = hmac.compare_digest(authorization.encode("utf-8"), f"Bearer {expected}".encode("utf-8"))
+    except UnicodeEncodeError:
+        authorized = False
+    if not authorized:
         raise HTTPException(401, "Invalid sync token")
 
 
@@ -276,10 +287,17 @@ async def sync_card_template(public_id: str, template: UploadFile = File(...), e
 
 
 @router.get("/events")
-def list_cloud_events(offset: int = 0, limit: int = 100, db: Session = Depends(get_db), _: None = Depends(require_sync_token)):
+def list_cloud_events(offset: int = 0, limit: int = 100, updated_since: str = "", db: Session = Depends(get_db), _: None = Depends(require_sync_token)):
     offset = max(0, offset)
     limit = min(max(1, limit), 200)
-    events = db.query(Event).order_by(Event.updated_at.desc()).offset(offset).limit(limit).all()
+    query = db.query(Event)
+    if updated_since:
+        try:
+            cursor = datetime.fromisoformat(updated_since.replace("Z", "+00:00")).replace(tzinfo=None)
+        except ValueError:
+            raise HTTPException(422, "Invalid updated_since timestamp")
+        query = query.filter(Event.updated_at >= cursor)
+    events = query.order_by(Event.updated_at.desc()).offset(offset).limit(limit).all()
     result = []
     for event in events:
         result.append(event_out(event, db.get(GallerySettings, event.id)))
@@ -308,7 +326,7 @@ def list_cloud_event_photos(public_id: str, offset: int = 0, limit: int = 200, d
         raise HTTPException(404, "Event not found")
     offset = max(0, offset)
     limit = min(max(1, limit), 500)
-    photos = db.query(Photo).filter(Photo.event_id == event.id).order_by(Photo.id.asc()).offset(offset).limit(limit).all()
+    photos = db.query(Photo).options(selectinload(Photo.variants)).filter(Photo.event_id == event.id).order_by(Photo.id.asc()).offset(offset).limit(limit).all()
     return [
         {
             "local_photo_id": photo.local_photo_id,
@@ -386,6 +404,7 @@ def sync_photo(payload: dict, db: Session = Depends(get_db), _: None = Depends(r
         row.width = width
         row.height = height
         db.add(row)
+    event.updated_at = datetime.utcnow()
     db.commit()
     return {"photo_id": photo.id}
 

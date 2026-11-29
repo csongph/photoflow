@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import Job, Setting, Upload
 from ..uploader.storage import AUTH_URL, DRIVE_SCOPE, TOKEN_URL
+from ..token_crypto import decrypt_token, encrypt_token
 
 router = APIRouter(prefix="/api/google", tags=["google-drive"])
 
@@ -31,9 +32,20 @@ def google_configured() -> bool:
     return bool(os.getenv("GOOGLE_CLIENT_ID") and os.getenv("GOOGLE_CLIENT_SECRET") and os.getenv("GOOGLE_REDIRECT_URI"))
 
 
+def google_refresh_token(db: Session, *, migrate: bool = True) -> str:
+    row = db.get(Setting, "google_refresh_token")
+    if not row or not row.value:
+        return ""
+    token = decrypt_token(row.value)
+    if migrate and not row.value.startswith("fernet:v1:"):
+        row.value = encrypt_token(token)
+        db.commit()
+    return token
+
+
 @router.get("/status")
 def status(db: Session = Depends(get_db)):
-    refresh_token = get_setting(db, "google_refresh_token")
+    refresh_token = google_refresh_token(db)
     ready = db.query(Upload).filter(Upload.state.in_(["READY_TO_UPLOAD", "QUEUED"])).count()
     uploaded = db.query(Upload).filter(Upload.state == "UPLOADED").count()
     return {
@@ -90,7 +102,7 @@ def callback(code: str = "", state: str = "", error: str = "", db: Session = Dep
     refresh_token = body.get("refresh_token")
     if not refresh_token:
         raise HTTPException(400, "Google ไม่ส่ง refresh_token กลับมา ให้ disconnect/reconnect และเลือก consent ใหม่")
-    set_setting(db, "google_refresh_token", refresh_token)
+    set_setting(db, "google_refresh_token", encrypt_token(refresh_token))
     set_setting(db, "google_connected_at", datetime.utcnow().isoformat() + "Z")
     set_setting(db, "google_oauth_state", "")
     db.commit()
@@ -99,6 +111,13 @@ def callback(code: str = "", state: str = "", error: str = "", db: Session = Dep
 
 @router.post("/disconnect")
 def disconnect(db: Session = Depends(get_db)):
+    refresh_token = google_refresh_token(db)
+    if refresh_token:
+        try:
+            with httpx.Client(timeout=5) as client:
+                client.post("https://oauth2.googleapis.com/revoke", data={"token": refresh_token})
+        except httpx.HTTPError:
+            pass
     set_setting(db, "google_refresh_token", "")
     set_setting(db, "google_connected_at", "")
     db.commit()

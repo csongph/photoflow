@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import mimetypes
+import re
 import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -16,7 +17,7 @@ from .database import SessionLocal, init_db
 from .models import Event, Photo
 from .queue.worker import JobWorker, recover_jobs
 from .routers import dashboard, diagnostics, events, gallery, google, settings as settings_router
-from .security import auth_enabled, login, login_page, logout, require_admin, valid_session, COOKIE_NAME
+from .security import admin_password, auth_enabled, login, login_page, logout, require_admin, valid_session, COOKIE_NAME
 from .utils.logging import configure_logging
 from .watcher.service import watcher_manager
 
@@ -27,6 +28,12 @@ worker = JobWorker(settings.max_workers)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    host = settings.local_host.strip().lower()
+    if host not in {"127.0.0.1", "localhost", "::1"} and not auth_enabled():
+        raise RuntimeError("การเปิดใช้งานผ่านเครือข่ายต้องตั้ง ADMIN_PIN ในไฟล์ .env ก่อน")
+    pin = admin_password()
+    if pin and not (re.fullmatch(r"\d{6,}", pin) or len(pin) >= 8):
+        raise RuntimeError("ADMIN_PIN ต้องเป็นตัวเลขอย่างน้อย 6 หลัก หรือรหัสผ่านอย่างน้อย 8 ตัวอักษร")
     init_db()
     with SessionLocal() as db:
         recover_jobs()
@@ -96,7 +103,8 @@ gallery_dir = settings.frontend_dir.parent.parent / "gallery"
 app.mount("/css", StaticFiles(directory=gallery_dir / "css"), name="gallery-css")
 app.mount("/js", StaticFiles(directory=gallery_dir / "js"), name="gallery-js")
 frames_dir = settings.frontend_dir.parent.parent / "assets" / "frames"
-app.mount("/frames", StaticFiles(directory=frames_dir), name="photobooth-frames")
+if frames_dir.is_dir():
+    app.mount("/frames", StaticFiles(directory=frames_dir), name="photobooth-frames")
 
 
 @app.get("/")
@@ -154,16 +162,20 @@ def media(event_id: str, variant: str, filename: str, request: Request):
         path = (root / variant / filename).resolve()
         if root not in path.parents or not path.is_file():
             raise HTTPException(404, "Not found")
-        matching_photos = db.query(Photo).filter(
+        photo_path = {
+            "THUMBNAILS": Photo.thumbnail_path,
+            "PREVIEWS": Photo.preview_path,
+            "FINISHED": Photo.finished_path,
+        }[variant]
+        matching_photos = db.query(photo_path).filter(
             Photo.event_id == event.id,
-            Photo.published == True,
-            Photo.hidden == False,
-        ).all()
+            Photo.published.is_(True),
+            Photo.hidden.is_(False),
+            photo_path.endswith(filename, autoescape=True),
+        ).limit(3).all()
         is_public_photo = any(
-            candidate
-            and Path(candidate).resolve() == path
-            for photo in matching_photos
-            for candidate in [photo.thumbnail_path if variant == "THUMBNAILS" else photo.preview_path if variant == "PREVIEWS" else photo.finished_path]
+            candidate and Path(candidate).resolve() == path
+            for (candidate,) in matching_photos
         )
         is_admin = not auth_enabled() or valid_session(request.cookies.get(COOKIE_NAME, ""))
         if not is_admin and not is_public_photo:
