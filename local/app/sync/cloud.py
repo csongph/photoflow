@@ -297,7 +297,7 @@ def list_cloud_event_index(*, strict: bool = False) -> list[dict[str, Any]]:
         return []
 
 
-def list_cloud_events(*, strict: bool = False) -> list[dict[str, Any]]:
+def list_cloud_events(*, strict: bool = False, updated_since: str | None = None) -> list[dict[str, Any]]:
     base = cloud_api_url()
     if not base:
         if strict:
@@ -309,7 +309,10 @@ def list_cloud_events(*, strict: bool = False) -> list[dict[str, Any]]:
         with nullcontext(_HTTP_CLIENT) as client:
             offset = 0
             while True:
-                response = client.get(f"{base}/api/sync/events", params={"offset": offset, "limit": 100}, headers=headers)
+                params = {"offset": offset, "limit": 100}
+                if updated_since:
+                    params["updated_since"] = updated_since
+                response = client.get(f"{base}/api/sync/events", params=params, headers=headers)
                 response.raise_for_status()
                 events = response.json()
                 if not isinstance(events, list):

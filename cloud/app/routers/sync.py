@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import re
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
 from PIL import Image
@@ -25,6 +26,7 @@ def event_out(event: Event, settings: GallerySettings | None, *, include_photos:
         "name": event.name,
         "event_date": event.event_date,
         "description": event.description,
+        "updated_at": event.updated_at.isoformat() if event.updated_at else "",
         "pin_hash": event.pin_hash,
         "gallery_settings": {
             "pin_hash": event.pin_hash,
@@ -285,10 +287,17 @@ async def sync_card_template(public_id: str, template: UploadFile = File(...), e
 
 
 @router.get("/events")
-def list_cloud_events(offset: int = 0, limit: int = 100, db: Session = Depends(get_db), _: None = Depends(require_sync_token)):
+def list_cloud_events(offset: int = 0, limit: int = 100, updated_since: str = "", db: Session = Depends(get_db), _: None = Depends(require_sync_token)):
     offset = max(0, offset)
     limit = min(max(1, limit), 200)
-    events = db.query(Event).order_by(Event.updated_at.desc()).offset(offset).limit(limit).all()
+    query = db.query(Event)
+    if updated_since:
+        try:
+            cursor = datetime.fromisoformat(updated_since.replace("Z", "+00:00")).replace(tzinfo=None)
+        except ValueError:
+            raise HTTPException(422, "Invalid updated_since timestamp")
+        query = query.filter(Event.updated_at >= cursor)
+    events = query.order_by(Event.updated_at.desc()).offset(offset).limit(limit).all()
     result = []
     for event in events:
         result.append(event_out(event, db.get(GallerySettings, event.id)))
@@ -395,6 +404,7 @@ def sync_photo(payload: dict, db: Session = Depends(get_db), _: None = Depends(r
         row.width = width
         row.height = height
         db.add(row)
+    event.updated_at = datetime.utcnow()
     db.commit()
     return {"photo_id": photo.id}
 

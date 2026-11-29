@@ -124,6 +124,28 @@ def test_sync_event_skips_unchanged_payload(monkeypatch):
     assert len(calls) == 2
 
 
+def test_cloud_event_listing_sends_incremental_cursor(monkeypatch):
+    import local.app.sync.cloud as sync_cloud
+
+    class Response:
+        def __init__(self, value): self.value = value
+        def raise_for_status(self): pass
+        def json(self): return self.value
+
+    class Client:
+        def __init__(self): self.calls = []
+        def get(self, url, *, params, headers):
+            self.calls.append((url, params))
+            return Response([{"public_id": "public-event", "updated_at": "2026-11-29T00:00:00"}] if url.endswith("/api/sync/events") else [])
+
+    client = Client()
+    monkeypatch.setattr(sync_cloud, "cloud_api_url", lambda: "https://cloud.example")
+    monkeypatch.setattr(sync_cloud, "_HTTP_CLIENT", client)
+    rows = sync_cloud.list_cloud_events(strict=True, updated_since="2026-11-28T00:00:00")
+    assert rows[0]["public_id"] == "public-event"
+    assert client.calls[0][1]["updated_since"] == "2026-11-28T00:00:00"
+
+
 def test_file_stability_and_checksum(tmp_path: Path):
     path = tmp_path / "a.jpg"
     Image.new("RGB", (20, 20), "white").save(path)

@@ -149,9 +149,17 @@ class JobWorker:
                 if time.monotonic() - self._last_cloud_poll >= import_interval:
                     try:
                         from ..routers.events import import_cloud_events
-                        cloud_events = list_cloud_events(strict=True)
+                        with SessionLocal() as db:
+                            cursor_setting = db.get(Setting, "last_cloud_events_updated_since")
+                            cursor = cursor_setting.value if cursor_setting and cursor_setting.value else None
+                        cloud_events = list_cloud_events(strict=True, updated_since=cursor)
                         with SessionLocal() as db:
                             result = import_cloud_events(db, cloud_events)
+                            latest = max((str(row.get("updated_at") or "") for row in cloud_events), default="")
+                            if latest:
+                                latest_cursor = datetime.fromisoformat(latest.replace("Z", "+00:00")) + timedelta(microseconds=1)
+                                db.merge(Setting(key="last_cloud_events_updated_since", value=latest_cursor.isoformat()))
+                                db.commit()
                         self._last_cloud_poll = time.monotonic()
                         if result["created"] or result["updated"]:
                             log.info("Cloud event import: imported %s new event(s), updated %s", result["created"], result["updated"])
