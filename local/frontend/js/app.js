@@ -1059,8 +1059,14 @@ async function loadGuestSettings(eventId) {
     submit.disabled = true;
     try {
       const values = Object.fromEntries(new FormData(form));
-      await api(`/api/events/${eventId}/gallery-settings`, { method: "POST", body: JSON.stringify(values) });
-      alert("บันทึกข้อมูลแกลเลอรีแล้ว");
+      const result = await api(`/api/events/${eventId}/gallery-settings`, { method: "POST", body: JSON.stringify(values) });
+      if (result.cloud_sync === "synced") {
+        alert("บันทึกแล้ว และอัปเดต Cloud เรียบร้อย");
+      } else if (result.cloud_sync === "queued") {
+        alert(`บันทึกในเครื่องแล้ว แต่ Cloud ยังไม่ยืนยันการอัปเดต ระบบจะลองซิงก์ใหม่\n\n${result.cloud_sync_error || "ตรวจสอบสถานะ Cloud Sync"}`);
+      } else {
+        alert("บันทึกในเครื่องแล้ว แต่ยังไม่ได้ตั้งค่า Cloud API จึงยังส่งไป Cloud ไม่ได้");
+      }
     } catch (err) {
       alert(`บันทึกไม่สำเร็จ\n\n${err.message}`);
     } finally {

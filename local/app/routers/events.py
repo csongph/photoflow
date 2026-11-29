@@ -27,7 +27,7 @@ from ..schemas.local import EventCreate, EventOut
 from ..security import COOKIE_NAME, auth_enabled, valid_session
 from ..security import hash_gallery_pin
 from ..queue.worker import recover_publish_jobs
-from ..sync.cloud import CloudSyncError, delete_cloud_event, enabled as cloud_sync_enabled
+from ..sync.cloud import CloudSyncError, delete_cloud_event, enabled as cloud_sync_enabled, sync_event as sync_cloud_event
 from ..utils.files import atomic_json, safe_slug, sha256_file
 from ..utils.local_paths import ensure_event_root
 from ..utils.public_url import public_gallery_url
@@ -685,10 +685,22 @@ def update_gallery_settings(event_id: str, payload: dict, db: Session = Depends(
     for key in ("sponsor_name", "sponsor_logo", "sponsor_hashtag", "sponsor_promo", "sponsor_promo_link"):
         settings.pop(key, None)
     event.gallery_json = json.dumps(settings)
-    if cloud_sync_enabled():
-        enqueue_unique_job(db, event.id, "SYNC_EVENT", priority=40)
     db.commit()
-    return {"ok": True, "gallery": settings}
+    cloud_sync = "not_configured"
+    cloud_sync_error = ""
+    if cloud_sync_enabled():
+        try:
+            # Settings are user-facing, so push them now and only report success
+            # once the Cloud API confirms it stored the new value.
+            sync_cloud_event(event, strict=True)
+            cloud_sync = "synced"
+        except CloudSyncError as exc:
+            # Keep the local save and let the worker retry transient Cloud errors.
+            enqueue_unique_job(db, event.id, "SYNC_EVENT", priority=10)
+            db.commit()
+            cloud_sync = "queued"
+            cloud_sync_error = str(exc)
+    return {"ok": True, "gallery": settings, "cloud_sync": cloud_sync, "cloud_sync_error": cloud_sync_error}
 
 
 @router.post("/{event_id}/end")
