@@ -19,7 +19,7 @@ from local.app.processing.pipeline import process_photo
 from local.app.queue.worker import JobWorker, recover_jobs
 from local.app.queue.worker import drive_filename
 from local.app.routers.events import delete_event, event_preflight, import_cloud_events, import_finished_photos, pause_publishing, reprocess_photos, retry_failed_job
-from local.app.routers.events import event_gallery_photos, publish_photo, update_photo_visibility
+from local.app.routers.events import event_gallery_photos, get_gallery_settings, publish_photo, retry_photo_upload, update_gallery_settings, update_photo_visibility
 from local.app.routers.gallery import pin_ok
 from local.app.routers.gallery import photos as gallery_photos
 from local.app.routers.gallery import download_photo as gallery_download_photo
@@ -420,13 +420,15 @@ def test_reprocess_photos_requeues_uploaded_finished_variant(tmp_path: Path):
         assert upload.object_id == ""
 
 
-def test_review_setting_still_auto_publishes(tmp_path: Path):
+def test_review_setting_still_auto_publishes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     reset_db()
     event = make_event(tmp_path)
     original = Path(event.root_path) / "ORIGINAL" / "capture.jpg"
     Image.new("RGB", (800, 600), "white").save(original, "JPEG", quality=95)
     checksum = sha256_file(original)
     with SessionLocal() as db:
+        monkeypatch.setattr("local.app.queue.worker.cloud_sync_enabled", lambda: False)
+        monkeypatch.setattr("local.app.routers.events.cloud_sync_enabled", lambda: False)
         event = db.get(Event, event.id)
         event.gallery_json = json.dumps({"instant_publish": True, "review_before_publish": True})
         photo = Photo(event_id=event.id, capture_id="capture", filename="capture.jpg", original_path=str(original), checksum=checksum, file_size=original.stat().st_size, status="BACKED_UP")
@@ -855,6 +857,107 @@ def test_successful_drive_upload_queues_auto_publish(tmp_path: Path, monkeypatch
         assert publish_job.state == "PROCESSED"
 
 
+def test_cloud_sync_event_stays_unpublished_until_all_variants_are_uploaded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    reset_db()
+    event = make_event(tmp_path)
+    monkeypatch.setattr("local.app.queue.worker.cloud_sync_enabled", lambda: True)
+    with SessionLocal() as db:
+        event = db.get(Event, event.id)
+        original = Path(event.root_path) / "ORIGINAL" / "cloud-ready.jpg"
+        Image.new("RGB", (320, 240), "white").save(original, "JPEG")
+        photo = Photo(
+            event_id=event.id,
+            capture_id="cloud-ready",
+            filename="cloud-ready.jpg",
+            checksum="cloud-ready-checksum",
+            status="PROCESSED",
+            original_path=str(original),
+            finished_path=str(Path(event.root_path) / "FINISHED" / "cloud-ready.jpg"),
+            preview_path=str(Path(event.root_path) / "PREVIEWS" / "cloud-ready.jpg"),
+            thumbnail_path=str(Path(event.root_path) / "THUMBNAILS" / "cloud-ready.jpg"),
+        )
+        db.add(photo)
+        db.flush()
+        job = Job(event_id=event.id, photo_id=photo.id, type="PROCESS_PHOTO")
+        JobWorker(1)._process_photo(db, job)
+        assert photo.published is False
+        assert photo.status == "AWAITING_UPLOAD"
+        assert db.query(Job).filter(Job.photo_id == photo.id, Job.type == "PUBLISH_PHOTO").count() == 0
+
+
+def test_cloud_publish_syncs_metadata_before_marking_photo_published(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    reset_db()
+    event = make_event(tmp_path)
+    monkeypatch.setattr("local.app.queue.worker.cloud_sync_enabled", lambda: True)
+    synced = []
+
+    def sync_success(_event, photo, **_kwargs):
+        synced.append((photo.id, photo.published))
+        return True
+
+    monkeypatch.setattr("local.app.queue.worker.sync_photo", sync_success)
+    with SessionLocal() as db:
+        event = db.get(Event, event.id)
+        photo = Photo(
+            event_id=event.id,
+            capture_id="cloud-publish",
+            filename="cloud-publish.jpg",
+            checksum="cloud-publish-checksum",
+            status="PROCESSED",
+            finished_path=str(Path(event.root_path) / "FINISHED" / "cloud-publish.jpg"),
+            preview_path=str(Path(event.root_path) / "PREVIEWS" / "cloud-publish.jpg"),
+            thumbnail_path=str(Path(event.root_path) / "THUMBNAILS" / "cloud-publish.jpg"),
+        )
+        db.add(photo)
+        db.flush()
+        for variant in ("finished", "preview", "thumbnail"):
+            db.add(Upload(event_id=event.id, photo_id=photo.id, variant=variant, local_path="uploaded.jpg", state="UPLOADED", object_id=f"drive-{variant}"))
+        db.flush()
+        job = Job(event_id=event.id, photo_id=photo.id, type="PUBLISH_PHOTO")
+        db.add(job)
+        db.commit()
+        assert JobWorker(1)._handle_one()
+        db.refresh(photo)
+        assert synced == [(photo.id, True)]
+        assert photo.published is True
+        assert photo.status == "PUBLISHED"
+
+
+def test_retry_photo_upload_queues_only_missing_variants(tmp_path: Path):
+    reset_db()
+    event = make_event(tmp_path)
+    paths = {}
+    for variant in ("finished", "preview", "thumbnail"):
+        path = Path(event.root_path) / ("FINISHED" if variant == "finished" else "PREVIEWS" if variant == "preview" else "THUMBNAILS") / f"retry-{variant}.jpg"
+        Image.new("RGB", (240, 160), "white").save(path, "JPEG")
+        paths[variant] = str(path)
+    with SessionLocal() as db:
+        photo = Photo(
+            event_id=event.id,
+            capture_id="retry-upload",
+            filename="retry-upload.jpg",
+            checksum="retry-upload-checksum",
+            finished_path=paths["finished"],
+            preview_path=paths["preview"],
+            thumbnail_path=paths["thumbnail"],
+            status="AWAITING_UPLOAD",
+        )
+        db.add(photo)
+        db.flush()
+        db.add_all([
+            Upload(event_id=event.id, photo_id=photo.id, variant="finished", local_path=paths["finished"], state="UPLOADED", object_id="drive-finished"),
+            Upload(event_id=event.id, photo_id=photo.id, variant="preview", local_path=paths["preview"], state="FAILED", error="temporary error"),
+        ])
+        db.commit()
+        result = retry_photo_upload(event.id, photo.id, db)
+        assert result["queued"] == 2
+        queued_jobs = db.query(Job).filter(Job.photo_id == photo.id, Job.type == "UPLOAD_VARIANT", Job.state == "QUEUED").all()
+        queued_upload_ids = {json.loads(job.payload_json)["upload_id"] for job in queued_jobs}
+        queued_uploads = db.query(Upload).filter(Upload.id.in_(queued_upload_ids)).all()
+        assert {upload.variant for upload in queued_uploads} == {"preview", "thumbnail"}
+        assert all(upload.state == "QUEUED" for upload in queued_uploads)
+
+
 def test_drive_permission_retry_does_not_upload_file_twice(tmp_path: Path, monkeypatch):
     reset_db()
     event = make_event(tmp_path)
@@ -968,6 +1071,21 @@ def test_preflight_explains_how_to_fix_localhost_gallery_url(tmp_path: Path, mon
     assert not check["ok"]
     assert "PUBLIC_GALLERY_BASE_URL" in check["message"]
     assert ".env" in check["message"]
+
+
+def test_admin_can_configure_instagram_handle_for_gallery(tmp_path: Path, monkeypatch):
+    reset_db()
+    event = make_event(tmp_path)
+    monkeypatch.setattr("local.app.routers.events.cloud_sync_enabled", lambda: False)
+    with SessionLocal() as db:
+        before = get_gallery_settings(event.id, db=db)
+        assert before["instagram_handle"] == "cs.bxxm"
+        result = update_gallery_settings(event.id, {"instagram_handle": "@studio.name_2"}, db=db)
+        assert result["gallery"]["instagram_handle"] == "studio.name_2"
+        assert get_gallery_settings(event.id, db=db)["instagram_handle"] == "studio.name_2"
+        with pytest.raises(HTTPException) as exc:
+            update_gallery_settings(event.id, {"instagram_handle": "https://evil.example"}, db=db)
+        assert exc.value.status_code == 422
 
 
 def test_settings_endpoint_rejects_unlisted_secret_keys():

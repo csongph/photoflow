@@ -22,6 +22,10 @@ const slideshowOnOpen = params.get("slideshow") === "1";
 
 let knownPhotoCount = 0;
 let loadingPhotos = false;
+let nextPhotoPage = 2;
+let hasMorePhotos = false;
+let photoCursor = null;
+const GALLERY_PAGE_SIZE = 30;
 let galleryRefreshTimer = null;
 let galleryRetryTimer = null;
 let galleryInitializing = false;
@@ -32,6 +36,7 @@ let galleryMeta = {
   eventName: "CS.BXXM Gallery",
   creditText: "Photo Booth Experience by CS.BXXM STUDIO",
   reportContact: "",
+  instagramHandle: "cs.bxxm",
   allowDownload: true,
   cardMakerEnabled: false,
   cardTemplateName: "",
@@ -181,6 +186,7 @@ async function initGallery() {
       eventName,
       creditText: s.credit_text || "Photo Booth Experience by CS.BXXM STUDIO",
       reportContact: s.report_contact || "",
+      instagramHandle: s.instagram_handle || "cs.bxxm",
       allowDownload: Boolean(s.allow_download),
       cardMakerEnabled: Boolean(s.card_maker_enabled && s.allow_download && !s.locked),
       cardTemplateName: s.card_template_name || "",
@@ -285,6 +291,13 @@ function renderGalleryInfo() {
     contactEl.hidden = false;
   }
   if (reportEl) reportEl.textContent = galleryMeta.reportContact ? "ติดต่อฉันผ่านช่องทางด้านบนได้เลย" : "แชร์แกลเลอรีนี้ให้เพื่อน แล้วดาวน์โหลดรูปที่ชอบได้ทันที";
+  const instagramHandle = String(galleryMeta.instagramHandle || "cs.bxxm").replace(/^@/, "");
+  if (/^[A-Za-z0-9._]{1,30}$/.test(instagramHandle)) {
+    const instagramLink = document.querySelector("#ownerInstagram");
+    const instagramLabel = document.querySelector("#ownerInstagramHandle");
+    if (instagramLink) instagramLink.href = `https://instagram.com/${encodeURIComponent(instagramHandle)}`;
+    if (instagramLabel) instagramLabel.textContent = `(@${instagramHandle})`;
+  }
 }
 
 function normalizeContactUrl(value) {
@@ -352,7 +365,7 @@ async function reportIssue() {
 // PHOTO LOADING & RENDERING
 // -------------------------------------------------------------------------
 
-async function loadPhotos(reset = false) {
+async function loadPhotos(reset = false, page = 1) {
   if (loadingPhotos) return;
   loadingPhotos = true;
 
@@ -360,20 +373,21 @@ async function loadPhotos(reset = false) {
   if (syncText) syncText.textContent = "SYNCING...";
 
   try {
-    const photos = [];
-    let requestPage = 1;
-    let batch = [];
-    do {
-      batch = await getJson(`${API}/api/gallery/${publicId}/photos?page=${requestPage}&page_size=100`);
-      photos.push(...batch);
-      requestPage += 1;
-    } while (reset && batch.length === 100 && requestPage <= 50);
+    const query = new URLSearchParams({ page_size: String(GALLERY_PAGE_SIZE) });
+    if (page > 1 && photoCursor) {
+      query.set("before_created_at", photoCursor.createdAt);
+      query.set("before_id", photoCursor.id);
+    }
+    const photos = await getJson(`${API}/api/gallery/${encodeURIComponent(publicId)}/photos?${query}`);
 
     const grid = document.querySelector("#grid");
     if (reset) {
       grid.innerHTML = "";
       galleryPhotos = [];
       currentPhotoIndex = -1;
+      nextPhotoPage = 2;
+      hasMorePhotos = false;
+      photoCursor = null;
     }
 
     if (!photos.length && !grid.children.length) {
@@ -398,9 +412,10 @@ async function loadPhotos(reset = false) {
     // The API returns newest first. Keep that order in both the data model
     // and the DOM so customers see the latest event photos at the top.
     const addedPhotos = newPhotos.map(photo => {
-      const thumb = safeGalleryImageUrl(photo.variants?.find(v => v.kind === "thumbnail")?.url || "");
-      const preview = safeGalleryImageUrl(photo.variants?.find(v => v.kind === "preview")?.url || thumb) || thumb;
+      const thumb = safeGalleryImageUrl(photo.thumbnail_url || photo.variants?.find(v => v.kind === "thumbnail")?.url || "");
+      const preview = safeGalleryImageUrl(photo.preview_url || photo.variants?.find(v => v.kind === "preview")?.url || thumb) || thumb;
       const finished = photo.variants?.find(v => v.kind === "finished")?.url || "";
+      const image = preview || thumb;
       const isRecent = (Date.now() - sessionStartTime < 300000) || !isInitial;
 
       return {
@@ -409,15 +424,28 @@ async function loadPhotos(reset = false) {
         createdAt: photo.created_at || "",
         thumb, 
         preview, 
+        image,
         finished,
         download: `/api/gallery/${encodeURIComponent(publicId)}/photos/${encodeURIComponent(photo.id)}/download`,
         isRecent
       };
     });
     if (addedPhotos.length) {
-      galleryPhotos = [...addedPhotos, ...galleryPhotos];
-      [...addedPhotos].reverse().forEach(photo => grid.prepend(createPhotoCard(photo)));
+      if (page === 1) {
+        galleryPhotos = [...addedPhotos, ...galleryPhotos];
+        [...addedPhotos].reverse().forEach(photo => grid.prepend(createPhotoCard(photo)));
+      } else {
+        galleryPhotos.push(...addedPhotos);
+        addedPhotos.forEach(photo => grid.appendChild(createPhotoCard(photo)));
+      }
     }
+    if (photos.length && (reset || page > 1 || !photoCursor)) {
+      const cursorPhoto = photos[photos.length - 1];
+      photoCursor = { createdAt: cursorPhoto.created_at, id: cursorPhoto.id };
+    }
+    hasMorePhotos = photos.length === GALLERY_PAGE_SIZE;
+    if (page > 1) nextPhotoPage = page + 1;
+    renderLoadMorePhotosButton(grid);
 
     knownPhotoCount = Math.max(knownPhotoCount, galleryPhotos.length);
     updatePhotoCountUI(knownPhotoCount);
@@ -438,6 +466,21 @@ async function loadPhotos(reset = false) {
   }
 }
 
+function renderLoadMorePhotosButton(grid = document.querySelector("#grid")) {
+  if (!grid) return;
+  grid.querySelector("#loadMorePhotosButton")?.remove();
+  if (!hasMorePhotos) return;
+  const button = document.createElement("button");
+  button.id = "loadMorePhotosButton";
+  button.type = "button";
+  button.className = "btn btn-ghost";
+  button.dataset.action = "load-more-photos";
+  button.style.gridColumn = "1 / -1";
+  button.style.justifySelf = "center";
+  button.textContent = "โหลดรูปเพิ่มเติม";
+  grid.appendChild(button);
+}
+
 function createPhotoCard(photo) {
   const card = document.createElement("div");
   card.className = "photo-card";
@@ -454,7 +497,7 @@ function createPhotoCard(photo) {
     card.appendChild(badge);
   }
   const image = document.createElement("img");
-  const imageUrl = safeGalleryImageUrl(photo.thumb || photo.preview);
+  const imageUrl = safeGalleryImageUrl(photo.thumb || photo.image || photo.preview);
   if (imageUrl) image.src = imageUrl;
   image.alt = String(photo.filename || "");
   image.loading = "lazy";
@@ -659,7 +702,7 @@ async function showPublicSlideshowPhoto(index) {
   let imageUrl = "";
   for (let offset = 0; offset < galleryPhotos.length; offset += 1) {
     const candidate = galleryPhotos[(index + offset + galleryPhotos.length) % galleryPhotos.length];
-    const candidateUrl = candidate.preview || candidate.thumb;
+    const candidateUrl = candidate.image || candidate.preview || candidate.thumb;
     if (!candidateUrl || state.failedUrls.has(candidateUrl)) continue;
     const preload = new Image();
     preload.src = candidateUrl;
@@ -1082,7 +1125,7 @@ async function createPhotoStripFromSelection() {
     for (const id of ids) {
       const photo = galleryPhotos.find(item => item.id === id);
       if (!photo) throw new Error("ไม่พบรูปที่เลือกในแกลเลอรี");
-      const response = await fetch(freshDownloadUrl(photo.download), { credentials: "include", cache: "no-store" });
+      const response = await fetch(freshDownloadUrl(photo.image || photo.download), { credentials: "include", cache: "no-store" });
       if (!response.ok) throw new Error(`โหลด ${photo.filename} ไม่สำเร็จ`);
       const blob = await response.blob();
       if (!blob.type.startsWith("image/") || blob.size > 40 * 1024 * 1024) throw new Error("รูปภาพไม่ถูกต้องหรือมีขนาดใหญ่เกินไป");
@@ -1119,7 +1162,7 @@ function renderPhotoStripSelection(container, photos, activeIndex) {
     button.className = `photo-strip-photo-chip${index === activeIndex ? " active" : ""}`;
     button.dataset.stripSlot = String(index);
     const image = document.createElement("img");
-    const imageUrl = safeGalleryImageUrl(entry.photo.preview);
+    const imageUrl = safeGalleryImageUrl(entry.photo.image || entry.photo.preview);
     if (imageUrl) image.src = imageUrl;
     image.alt = "";
     const label = document.createElement("span");
@@ -1634,7 +1677,7 @@ function openLightbox(index) {
   `;
 
   const image = modal.querySelector("#lightboxImage");
-  const imageUrl = safeGalleryImageUrl(photo.preview);
+  const imageUrl = safeGalleryImageUrl(photo.image || photo.preview);
   if (image && imageUrl) image.src = imageUrl;
 
   modal.querySelector("#selectExpandedPhoto")?.addEventListener("click", () => selectPhotoForSaving(photo.id));
@@ -1712,6 +1755,7 @@ document.addEventListener("click", event => {
     else if (action === "filter-recent") setPhotoFilter("recent");
     else if (action === "search-clear") clearGallerySearch();
     else if (action === "refresh-photos") loadPhotos(true);
+    else if (action === "load-more-photos") loadPhotos(false, nextPhotoPage);
     else if (action === "copy-share-text") copyShareText();
     else if (action === "open-gallery-qr") openGalleryQrDialog();
     else if (action === "toggle-selection") toggleSelectionMode();

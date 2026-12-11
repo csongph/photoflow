@@ -65,6 +65,7 @@ class GallerySettings(Base):
     auto_refresh: Mapped[bool] = mapped_column(Boolean, default=True)
     credit_text: Mapped[str] = mapped_column(String(220), default="")
     report_contact: Mapped[str] = mapped_column(String(220), default="")
+    instagram_handle: Mapped[str] = mapped_column(String(30), default="cs.bxxm")
     card_maker_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     card_template_name: Mapped[str] = mapped_column(String(160), default="")
     photo_strip_enabled: Mapped[bool] = mapped_column(Boolean, default=False)

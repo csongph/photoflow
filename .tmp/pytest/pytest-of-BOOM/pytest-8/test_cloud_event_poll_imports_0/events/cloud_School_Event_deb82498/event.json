@@ -1,0 +1,12 @@
+{
+  "id": "cfdcced63ceb4614a3e230d2bf418c36",
+  "public_id": "cloud-event-12345678",
+  "event": {
+    "name": "School Event"
+  },
+  "paths": {
+    "root": "D:\\personal project\\photoflow\\.tmp\\pytest\\pytest-of-BOOM\\pytest-8\\test_cloud_event_poll_imports_0\\events\\cloud_School_Event_deb82498",
+    "incoming": "D:\\personal project\\photoflow\\.tmp\\pytest\\pytest-of-BOOM\\pytest-8\\test_cloud_event_poll_imports_0\\events\\cloud_School_Event_deb82498\\INCOMING"
+  },
+  "source": "cloud"
+}

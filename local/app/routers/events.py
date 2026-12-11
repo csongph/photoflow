@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import secrets
 import shutil
 from datetime import datetime
@@ -25,8 +26,8 @@ from ..models import Event, Job, Photo, Setting, Upload
 from ..schemas.local import EventCreate, EventOut
 from ..security import COOKIE_NAME, auth_enabled, valid_session
 from ..security import hash_gallery_pin
-from ..queue.worker import recover_publish_jobs
-from ..sync.cloud import CloudSyncError, delete_cloud_event, enabled as cloud_sync_enabled
+from ..queue.worker import gallery_uploads_required, recover_publish_jobs
+from ..sync.cloud import CloudSyncError, delete_cloud_event, enabled as cloud_sync_enabled, sync_event as sync_cloud_event
 from ..utils.files import atomic_json, safe_slug, sha256_file
 from ..utils.local_paths import ensure_event_root
 from ..utils.public_url import public_gallery_url
@@ -158,7 +159,8 @@ def normalize_photo_strip_theme(raw: object, existing: dict | None = None) -> di
 
 
 def can_publish_from_disk(photo: Photo) -> bool:
-    return bool(photo.finished_path and photo.preview_path and photo.thumbnail_path)
+    paths = (photo.finished_path, photo.preview_path, photo.thumbnail_path)
+    return all(path and Path(path).is_file() for path in paths)
 
 
 def required_uploads_done(db: Session, photo_id: str) -> bool:
@@ -656,6 +658,7 @@ def get_gallery_settings(event_id: str, db: Session = Depends(get_db)):
     return {
         "credit_text": settings.get("credit_text") or "Photo Booth Experience by CS.BXXM STUDIO",
         "report_contact": settings.get("report_contact") or "",
+        "instagram_handle": settings.get("instagram_handle") or "cs.bxxm",
         "card_maker_enabled": bool(settings.get("card_maker_enabled")),
         "card_template_present": (Path(event.root_path) / "CACHE" / "card-template.png").is_file(),
         "card_template_name": settings.get("card_template_name") or "",
@@ -670,6 +673,10 @@ def update_gallery_settings(event_id: str, payload: dict, db: Session = Depends(
     settings = gallery_settings(event)
     settings["credit_text"] = str(payload.get("credit_text") or "Photo Booth Experience by CS.BXXM STUDIO").strip()
     settings["report_contact"] = str(payload.get("report_contact") or "").strip()
+    instagram_handle = str(payload.get("instagram_handle", settings.get("instagram_handle", "cs.bxxm")) or "cs.bxxm").strip().removeprefix("@").strip()
+    if len(instagram_handle) > 30 or not re.fullmatch(r"[A-Za-z0-9._]{1,30}", instagram_handle):
+        raise HTTPException(422, "Instagram username must be 1-30 letters, numbers, periods, or underscores")
+    settings["instagram_handle"] = instagram_handle
     if "card_maker_enabled" in payload:
         if not isinstance(payload["card_maker_enabled"], bool):
             raise HTTPException(422, "card_maker_enabled must be a boolean")
@@ -679,10 +686,22 @@ def update_gallery_settings(event_id: str, payload: dict, db: Session = Depends(
     for key in ("sponsor_name", "sponsor_logo", "sponsor_hashtag", "sponsor_promo", "sponsor_promo_link"):
         settings.pop(key, None)
     event.gallery_json = json.dumps(settings)
-    if cloud_sync_enabled():
-        enqueue_unique_job(db, event.id, "SYNC_EVENT", priority=40)
     db.commit()
-    return {"ok": True, "gallery": settings}
+    cloud_sync = "not_configured"
+    cloud_sync_error = ""
+    if cloud_sync_enabled():
+        try:
+            # Settings are user-facing, so push them now and only report success
+            # once the Cloud API confirms it stored the new value.
+            sync_cloud_event(event, strict=True)
+            cloud_sync = "synced"
+        except CloudSyncError as exc:
+            # Keep the local save and let the worker retry transient Cloud errors.
+            enqueue_unique_job(db, event.id, "SYNC_EVENT", priority=10)
+            db.commit()
+            cloud_sync = "queued"
+            cloud_sync_error = str(exc)
+    return {"ok": True, "gallery": settings, "cloud_sync": cloud_sync, "cloud_sync_error": cloud_sync_error}
 
 
 @router.post("/{event_id}/end")
@@ -775,7 +794,19 @@ def simulate_photo(event_id: str, db: Session = Depends(get_db)):
 
 @router.get("/{event_id}/photos")
 def event_photos(event_id: str, db: Session = Depends(get_db)):
+    event = db.get(Event, event_id)
+    if not event:
+        raise HTTPException(404, "Event not found")
     photos = db.query(Photo).filter(Photo.event_id == event_id).order_by(Photo.created_at.desc()).limit(200).all()
+    photo_ids = [photo.id for photo in photos]
+    uploads_by_photo: dict[str, list[Upload]] = {photo_id: [] for photo_id in photo_ids}
+    jobs_by_photo: dict[str, list[Job]] = {photo_id: [] for photo_id in photo_ids}
+    if photo_ids:
+        for upload in db.query(Upload).filter(Upload.photo_id.in_(photo_ids)).all():
+            uploads_by_photo.setdefault(upload.photo_id, []).append(upload)
+        for job in db.query(Job).filter(Job.photo_id.in_(photo_ids)).order_by(Job.updated_at.desc()).all():
+            jobs_by_photo.setdefault(job.photo_id, []).append(job)
+    upload_required = gallery_uploads_required(event)
     return [
         {
             "id": p.id,
@@ -784,12 +815,66 @@ def event_photos(event_id: str, db: Session = Depends(get_db)):
             "published": p.published,
             "hidden": p.hidden,
             "error": p.error,
+            "uploads": {
+                upload.variant: {"state": upload.state, "error": upload.error}
+                for upload in uploads_by_photo.get(p.id, [])
+                if upload.variant in {"finished", "preview", "thumbnail"}
+            },
+            "upload_required": upload_required,
+            "publish_job": next((
+                {"state": job.state, "error": job.error}
+                for job in jobs_by_photo.get(p.id, [])
+                if job.type == "PUBLISH_PHOTO"
+            ), None),
             "thumbnail": f"/media/{p.event_id}/THUMBNAILS/{Path(p.thumbnail_path).name}" if p.thumbnail_path else "",
             "preview": f"/media/{p.event_id}/PREVIEWS/{Path(p.preview_path).name}" if p.preview_path else "",
             "finished": f"/media/{p.event_id}/FINISHED/{Path(p.finished_path).name}" if p.finished_path else "",
         }
         for p in photos
     ]
+
+
+@router.post("/{event_id}/photos/{photo_id}/retry-upload")
+def retry_photo_upload(event_id: str, photo_id: str, db: Session = Depends(get_db)):
+    event = db.get(Event, event_id)
+    if not event:
+        raise HTTPException(404, "Event not found")
+    photo = ensure_photo(event_id, photo_id, db)
+    if not can_publish_from_disk(photo):
+        raise HTTPException(400, "Photo variants are not ready on this computer")
+    queued = 0
+    for variant in ("finished", "preview", "thumbnail"):
+        path = getattr(photo, f"{variant}_path")
+        if not path or not Path(path).is_file():
+            continue
+        upload = db.query(Upload).filter(Upload.photo_id == photo.id, Upload.variant == variant).first()
+        if upload and upload.state == "UPLOADED" and upload.object_id:
+            continue
+        if upload and upload.state in {"UPLOADING", "QUEUED"}:
+            pending = db.query(Job.id).filter(
+                Job.event_id == event.id,
+                Job.photo_id == photo.id,
+                Job.type == "UPLOAD_VARIANT",
+                Job.state.in_(["QUEUED", "RETRYING", "PROCESSING"]),
+                Job.payload_json.contains(upload.id),
+            ).first()
+            if pending:
+                continue
+        if not upload:
+            upload = Upload(event_id=event.id, photo_id=photo.id, variant=variant, local_path=path)
+            db.add(upload)
+            db.flush()
+        upload.local_path = path
+        upload.object_id = ""
+        upload.state = "QUEUED"
+        upload.error = ""
+        db.add(Job(event_id=event.id, photo_id=photo.id, type="UPLOAD_VARIANT", priority=15, payload_json=json.dumps({"upload_id": upload.id})))
+        queued += 1
+    if queued:
+        photo.status = "AWAITING_UPLOAD"
+        photo.error = ""
+    db.commit()
+    return {"ok": True, "photo_id": photo.id, "queued": queued, "already_queued": queued == 0}
 
 
 @router.get("/{event_id}/gallery-photos")
@@ -837,14 +922,16 @@ def publish_photo(event_id: str, photo_id: str, db: Session = Depends(get_db)):
     photo = ensure_photo(event_id, photo_id, db)
     if not can_publish_from_disk(photo):
         raise HTTPException(400, "Photo is not processed yet")
-    if event_drive_required(event) and not required_uploads_done(db, photo.id):
-        raise HTTPException(400, "Google Drive uploads are not complete for this photo")
+    if gallery_uploads_required(event) and not required_uploads_done(db, photo.id):
+        raise HTTPException(400, "Gallery uploads are not complete for this photo")
+    if cloud_sync_enabled():
+        enqueue_unique_job(db, event.id, "PUBLISH_PHOTO", photo.id, 60)
+        db.commit()
+        return {"ok": True, "photo_id": photo.id, "published": photo.published, "queued": True}
     photo.published = True
     photo.hidden = False
     photo.status = "PUBLISHED"
     photo.error = ""
-    if cloud_sync_enabled():
-        enqueue_unique_job(db, event.id, "SYNC_PHOTO", photo.id, 60)
     db.commit()
     return {"ok": True, "photo_id": photo.id, "published": True}
 
@@ -855,24 +942,28 @@ def publish_all_photos(event_id: str, db: Session = Depends(get_db)):
     if not event:
         raise HTTPException(404, "Event not found")
     published = 0
+    queued = 0
     blocked = 0
     photos = db.query(Photo).filter(Photo.event_id == event_id, Photo.hidden == False).all()
     for photo in photos:
         if not can_publish_from_disk(photo):
             blocked += 1
             continue
-        if event_drive_required(event) and not required_uploads_done(db, photo.id):
+        if gallery_uploads_required(event) and not required_uploads_done(db, photo.id):
             blocked += 1
+            continue
+        if cloud_sync_enabled():
+            enqueue_unique_job(db, event.id, "PUBLISH_PHOTO", photo.id, 60)
+            published += 1
+            queued += 1
             continue
         photo.published = True
         photo.hidden = False
         photo.status = "PUBLISHED"
         photo.error = ""
-        if cloud_sync_enabled():
-            enqueue_unique_job(db, event.id, "SYNC_PHOTO", photo.id, 60)
         published += 1
     db.commit()
-    return {"ok": True, "published": published, "blocked": blocked}
+    return {"ok": True, "published": published, "queued": queued, "blocked": blocked}
 
 
 @router.post("/{event_id}/photos/{photo_id}/visibility")
