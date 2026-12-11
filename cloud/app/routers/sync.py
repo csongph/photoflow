@@ -6,6 +6,7 @@ import json
 import os
 import re
 from datetime import datetime
+from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
 from PIL import Image
@@ -312,16 +313,24 @@ def list_cloud_events(offset: int = 0, limit: int = 100, updated_since: str = ""
 @router.get("/events/index")
 def list_cloud_event_index(db: Session = Depends(get_db), _: None = Depends(require_sync_token)):
     """Return compact event/photo IDs for local sync reconciliation."""
-    rows = db.query(Event.public_id, Photo.local_photo_id).outerjoin(
+    rows = db.query(Event.public_id, Photo.local_photo_id, PhotoVariant.kind).outerjoin(
         Photo,
         (Photo.event_id == Event.id) & (Photo.published.is_(True)),
-    ).order_by(Event.public_id.asc(), Photo.local_photo_id.asc()).all()
-    index: dict[str, list[str]] = {}
-    for public_id, local_photo_id in rows:
-        index.setdefault(public_id, [])
+    ).outerjoin(PhotoVariant, PhotoVariant.photo_id == Photo.id).order_by(Event.public_id.asc(), Photo.local_photo_id.asc()).all()
+    index: dict[str, dict[str, Any]] = {}
+    for public_id, local_photo_id, kind in rows:
+        index.setdefault(public_id, {"photo_ids": [], "photos": []})
         if local_photo_id:
-            index[public_id].append(local_photo_id)
-    return [{"public_id": public_id, "photo_ids": photo_ids} for public_id, photo_ids in index.items()]
+            photo_rows = index[public_id]["photos"]
+            if not photo_rows or photo_rows[-1]["local_photo_id"] != local_photo_id:
+                index[public_id]["photo_ids"].append(local_photo_id)
+                photo_rows.append({"local_photo_id": local_photo_id, "published": True, "variants": []})
+            if kind:
+                photo_rows[-1]["variants"].append({"kind": kind})
+    return [
+        {"public_id": public_id, "photo_ids": values["photo_ids"], "photos": values["photos"]}
+        for public_id, values in index.items()
+    ]
 
 
 @router.get("/events/{public_id}/photos")

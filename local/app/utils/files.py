@@ -55,6 +55,16 @@ def is_raw(path: Path) -> bool:
 
 
 def guess_mime(path: Path) -> str:
+    image_mime_types = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".tif": "image/tiff",
+        ".tiff": "image/tiff",
+    }
+    image_mime = image_mime_types.get(path.suffix.lower())
+    if image_mime:
+        return image_mime
     try:
         guessed = mimetypes.guess_type(path.name)[0]
     except PermissionError:
@@ -62,13 +72,7 @@ def guess_mime(path: Path) -> str:
         guessed = None
     if guessed:
         return guessed
-    return {
-        ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg",
-        ".png": "image/png",
-        ".tif": "image/tiff",
-        ".tiff": "image/tiff",
-    }.get(path.suffix.lower(), "application/octet-stream")
+    return "application/octet-stream"
 
 
 def sha256_file(path: Path) -> str:
@@ -113,6 +117,18 @@ def atomic_copy(src: Path, dest: Path) -> Path:
                 return candidate
             except FileExistsError:
                 continue
+            except PermissionError:
+                # Windows hosts may deny hard-link creation even for files on
+                # the same volume. A same-directory rename is still atomic and
+                # fails when the destination already exists, so it preserves
+                # the no-overwrite guarantee under concurrent imports.
+                if os.name != "nt":
+                    raise
+                try:
+                    os.rename(tmp, candidate)
+                    return candidate
+                except FileExistsError:
+                    continue
         raise RuntimeError(f"Could not allocate a unique filename for {dest.name}")
     finally:
         tmp.unlink(missing_ok=True)

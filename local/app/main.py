@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import mimetypes
 import re
 import webbrowser
 from contextlib import asynccontextmanager
@@ -19,6 +18,7 @@ from .queue.worker import JobWorker, recover_jobs
 from .routers import dashboard, diagnostics, events, gallery, google, settings as settings_router
 from .security import admin_password, auth_enabled, login, login_page, logout, require_admin, valid_session, COOKIE_NAME
 from .utils.logging import configure_logging
+from .utils.files import guess_mime
 from .watcher.service import watcher_manager
 
 configure_logging()
@@ -167,16 +167,25 @@ def media(event_id: str, variant: str, filename: str, request: Request):
             "PREVIEWS": Photo.preview_path,
             "FINISHED": Photo.finished_path,
         }[variant]
-        matching_photos = db.query(photo_path).filter(
+        matching_photo = db.query(photo_path).filter(
             Photo.event_id == event.id,
             Photo.published.is_(True),
             Photo.hidden.is_(False),
-            photo_path.endswith(filename, autoescape=True),
-        ).limit(3).all()
-        is_public_photo = any(
-            candidate and Path(candidate).resolve() == path
-            for (candidate,) in matching_photos
-        )
+            photo_path == str(path),
+        ).first()
+        # Older installs may have stored a non-canonical path (for example,
+        # a path with a different drive-letter case). Keep the previous
+        # basename lookup as a compatibility fallback for those records.
+        if not matching_photo:
+            matching_photo = db.query(photo_path).filter(
+                Photo.event_id == event.id,
+                Photo.published.is_(True),
+                Photo.hidden.is_(False),
+                photo_path.endswith(filename, autoescape=True),
+            ).first()
+            if matching_photo and Path(matching_photo[0]).resolve() != path:
+                matching_photo = None
+        is_public_photo = matching_photo is not None
         is_admin = not auth_enabled() or valid_session(request.cookies.get(COOKIE_NAME, ""))
         if not is_admin and not is_public_photo:
             raise HTTPException(404, "Not found")
@@ -186,7 +195,7 @@ def media(event_id: str, variant: str, filename: str, request: Request):
             public_event = event_by_public_id(db, event.public_id)
             if not has_gallery_access(public_event, request):
                 require_gallery_access(public_event)
-    return FileResponse(path, media_type=mimetypes.guess_type(path.name)[0] or "image/jpeg")
+    return FileResponse(path, media_type=guess_mime(path))
 
 
 @app.get("/healthz")
