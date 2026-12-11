@@ -4,6 +4,9 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
+# Guard against decompression bombs while retaining headroom for high-resolution event cameras.
+Image.MAX_IMAGE_PIXELS = 100_000_000
+
 from ..config import settings
 from ..models import Event, Photo
 from ..utils.files import IMAGE_EXTENSIONS, is_raw
@@ -25,11 +28,18 @@ def open_source_image(path: Path) -> Image.Image:
             raise UnsupportedRawError(f"Unsupported RAW file: {exc}") from exc
     if path.suffix.lower() not in IMAGE_EXTENSIONS:
         raise UnsupportedRawError("Unsupported file type")
-    with Image.open(path) as source:
-        # Apply camera rotation before converting modes. Converting a JPEG
-        # first can discard its EXIF orientation, which makes landscape shots
-        # look portrait to the frame auto-selector.
-        rgba = ImageOps.exif_transpose(source).convert("RGBA")
+    try:
+        with Image.open(path) as source:
+            # Apply camera rotation before converting modes. Converting a JPEG
+            # first can discard its EXIF orientation, which makes landscape shots
+            # look portrait to the frame auto-selector.
+            oriented = ImageOps.exif_transpose(source)
+            if "A" in oriented.getbands() or oriented.mode in ("P", "LA"):
+                rgba = oriented.convert("RGBA")
+            else:
+                return oriented.convert("RGB")
+    except Image.DecompressionBombError as exc:
+        raise UnsupportedRawError("Image exceeds the safe pixel limit (100 megapixels)") from exc
     if rgba.getchannel("A").getextrema()[0] < 255:
         # Flatten transparent cutouts before dropping alpha. PNG editors often
         # keep a checkerboard preview in the hidden RGB pixels; converting
@@ -44,13 +54,13 @@ def fit_long_edge(img: Image.Image, long_edge: int) -> Image.Image:
     scale = long_edge / max(width, height)
     if scale >= 1:
         return img.copy()
-    return img.resize((int(width * scale), int(height * scale)), Image.Resampling.LANCZOS)
+    return img.resize((max(1, int(width * scale)), max(1, int(height * scale))), Image.Resampling.LANCZOS)
 
 
 def save_jpeg_atomic(img: Image.Image, path: Path, quality: int) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".processing.tmp")
-    img.save(tmp, "JPEG", quality=quality, optimize=True)
+    img.save(tmp, "JPEG", quality=quality, optimize=True, icc_profile=img.info.get("icc_profile"))
     tmp.replace(path)
 
 
@@ -108,7 +118,7 @@ def process_photo(db, event: Event, photo: Photo) -> None:
     img = apply_photobooth_frame(img, event)
 
     event_root = Path(event.root_path)
-    base = Path(photo.filename).stem
+    base = f"{Path(photo.filename).stem[:160]}_{photo.id[:8]}"
     finished = event_root / "FINISHED" / f"{base}.jpg"
     preview = event_root / "PREVIEWS" / f"{base}.jpg"
     thumb = event_root / "THUMBNAILS" / f"{base}.jpg"

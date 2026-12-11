@@ -5,13 +5,15 @@ import hmac
 import json
 import os
 import re
+from datetime import datetime
+from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
 from PIL import Image
 from io import BytesIO
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from ..database import get_db
 from ..models import CardTemplate, Event, FaceSearchSession, GallerySettings, Photo, PhotoFace, PhotoStripAsset, PhotoVariant, SyncJob
@@ -25,6 +27,7 @@ def event_out(event: Event, settings: GallerySettings | None, *, include_photos:
         "name": event.name,
         "event_date": event.event_date,
         "description": event.description,
+        "updated_at": event.updated_at.isoformat() if event.updated_at else "",
         "pin_hash": event.pin_hash,
         "gallery_settings": {
             "pin_hash": event.pin_hash,
@@ -33,6 +36,7 @@ def event_out(event: Event, settings: GallerySettings | None, *, include_photos:
             "auto_refresh": settings.auto_refresh if settings else True,
             "credit_text": settings.credit_text if settings else "",
             "report_contact": settings.report_contact if settings else "",
+            "instagram_handle": settings.instagram_handle if settings and settings.instagram_handle else "cs.bxxm",
             "card_maker_enabled": bool(settings.card_maker_enabled and settings.card_template_name) if settings else False,
             "card_template_name": settings.card_template_name if settings else "",
             "photo_strip_enabled": bool(settings.photo_strip_enabled) if settings else False,
@@ -59,7 +63,12 @@ def event_out(event: Event, settings: GallerySettings | None, *, include_photos:
 
 def pin_hash(value: str) -> str:
     value = value.strip()
-    return hashlib.sha256(value.encode("utf-8")).hexdigest() if value else ""
+    if not value:
+        return ""
+    pepper = os.getenv("GALLERY_PIN_PEPPER", "").encode("utf-8")
+    if pepper:
+        return "hmac256$" + hmac.new(pepper, value.encode("utf-8"), hashlib.sha256).hexdigest()
+    return "sha256$" + hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def _photo_strip_config(raw: str | None) -> dict:
@@ -81,7 +90,11 @@ def require_sync_token(authorization: str = Header("")) -> None:
     expected = os.getenv("CLOUD_SYNC_TOKEN", "").strip()
     if not expected:
         raise HTTPException(503, "Cloud sync token is not configured")
-    if not hmac.compare_digest(authorization, f"Bearer {expected}"):
+    try:
+        authorized = hmac.compare_digest(authorization.encode("utf-8"), f"Bearer {expected}".encode("utf-8"))
+    except UnicodeEncodeError:
+        authorized = False
+    if not authorized:
         raise HTTPException(401, "Invalid sync token")
 
 
@@ -116,7 +129,7 @@ def sync_event(payload: dict, db: Session = Depends(get_db), _: None = Depends(r
     incoming_pin_hash = str(incoming_settings.get("pin_hash") or "").strip()
     if incoming_pin_hash and (len(incoming_pin_hash) != 64 or any(ch not in "0123456789abcdef" for ch in incoming_pin_hash.lower())):
         raise HTTPException(422, "Invalid gallery PIN hash")
-    allowed = {"allow_download", "auto_refresh", "credit_text", "report_contact", "card_maker_enabled", "card_template_name", "photo_strip_enabled", "photo_strip_config_json"}
+    allowed = {"allow_download", "auto_refresh", "credit_text", "report_contact", "instagram_handle", "card_maker_enabled", "card_template_name", "photo_strip_enabled", "photo_strip_config_json"}
     gallery_settings = {k: v for k, v in incoming_settings.items() if k in allowed}
     enabled = incoming_settings.get("enable_gallery", True)
     if not isinstance(enabled, bool):
@@ -144,10 +157,14 @@ def sync_event(payload: dict, db: Session = Depends(get_db), _: None = Depends(r
     for key, limit in (
         ("credit_text", 220),
         ("report_contact", 220),
+        ("instagram_handle", 30),
     ):
         value = incoming_settings.get(key, "")
         if not isinstance(value, str) or len(value) > limit:
             raise HTTPException(422, f"Invalid gallery setting: {key}")
+    instagram_handle = incoming_settings.get("instagram_handle", "cs.bxxm")
+    if not re.fullmatch(r"[A-Za-z0-9._]{1,30}", instagram_handle):
+        raise HTTPException(422, "Invalid Instagram username")
     event_values = {
         "public_id": public_id,
         "name": name,
@@ -276,10 +293,17 @@ async def sync_card_template(public_id: str, template: UploadFile = File(...), e
 
 
 @router.get("/events")
-def list_cloud_events(offset: int = 0, limit: int = 100, db: Session = Depends(get_db), _: None = Depends(require_sync_token)):
+def list_cloud_events(offset: int = 0, limit: int = 100, updated_since: str = "", db: Session = Depends(get_db), _: None = Depends(require_sync_token)):
     offset = max(0, offset)
     limit = min(max(1, limit), 200)
-    events = db.query(Event).order_by(Event.updated_at.desc()).offset(offset).limit(limit).all()
+    query = db.query(Event)
+    if updated_since:
+        try:
+            cursor = datetime.fromisoformat(updated_since.replace("Z", "+00:00")).replace(tzinfo=None)
+        except ValueError:
+            raise HTTPException(422, "Invalid updated_since timestamp")
+        query = query.filter(Event.updated_at >= cursor)
+    events = query.order_by(Event.updated_at.desc()).offset(offset).limit(limit).all()
     result = []
     for event in events:
         result.append(event_out(event, db.get(GallerySettings, event.id)))
@@ -289,16 +313,24 @@ def list_cloud_events(offset: int = 0, limit: int = 100, db: Session = Depends(g
 @router.get("/events/index")
 def list_cloud_event_index(db: Session = Depends(get_db), _: None = Depends(require_sync_token)):
     """Return compact event/photo IDs for local sync reconciliation."""
-    rows = db.query(Event.public_id, Photo.local_photo_id).outerjoin(
+    rows = db.query(Event.public_id, Photo.local_photo_id, PhotoVariant.kind).outerjoin(
         Photo,
         (Photo.event_id == Event.id) & (Photo.published.is_(True)),
-    ).order_by(Event.public_id.asc(), Photo.local_photo_id.asc()).all()
-    index: dict[str, list[str]] = {}
-    for public_id, local_photo_id in rows:
-        index.setdefault(public_id, [])
+    ).outerjoin(PhotoVariant, PhotoVariant.photo_id == Photo.id).order_by(Event.public_id.asc(), Photo.local_photo_id.asc()).all()
+    index: dict[str, dict[str, Any]] = {}
+    for public_id, local_photo_id, kind in rows:
+        index.setdefault(public_id, {"photo_ids": [], "photos": []})
         if local_photo_id:
-            index[public_id].append(local_photo_id)
-    return [{"public_id": public_id, "photo_ids": photo_ids} for public_id, photo_ids in index.items()]
+            photo_rows = index[public_id]["photos"]
+            if not photo_rows or photo_rows[-1]["local_photo_id"] != local_photo_id:
+                index[public_id]["photo_ids"].append(local_photo_id)
+                photo_rows.append({"local_photo_id": local_photo_id, "published": True, "variants": []})
+            if kind:
+                photo_rows[-1]["variants"].append({"kind": kind})
+    return [
+        {"public_id": public_id, "photo_ids": values["photo_ids"], "photos": values["photos"]}
+        for public_id, values in index.items()
+    ]
 
 
 @router.get("/events/{public_id}/photos")
@@ -308,7 +340,7 @@ def list_cloud_event_photos(public_id: str, offset: int = 0, limit: int = 200, d
         raise HTTPException(404, "Event not found")
     offset = max(0, offset)
     limit = min(max(1, limit), 500)
-    photos = db.query(Photo).filter(Photo.event_id == event.id).order_by(Photo.id.asc()).offset(offset).limit(limit).all()
+    photos = db.query(Photo).options(selectinload(Photo.variants)).filter(Photo.event_id == event.id).order_by(Photo.id.asc()).offset(offset).limit(limit).all()
     return [
         {
             "local_photo_id": photo.local_photo_id,
@@ -386,6 +418,7 @@ def sync_photo(payload: dict, db: Session = Depends(get_db), _: None = Depends(r
         row.width = width
         row.height = height
         db.add(row)
+    event.updated_at = datetime.utcnow()
     db.commit()
     return {"photo_id": photo.id}
 

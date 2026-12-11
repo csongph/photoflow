@@ -11,4 +11,4 @@ RUN pip install --no-cache-dir -r /app/cloud/requirements.txt
 COPY cloud /app/cloud
 COPY gallery /app/gallery
 
-CMD ["sh", "-c", "alembic -c cloud/alembic.ini upgrade head && exec uvicorn cloud.app.main:app --host 0.0.0.0 --port ${PORT:-10000}"]
+CMD ["sh", "-c", "alembic -c cloud/alembic.ini upgrade head && exec uvicorn cloud.app.main:app --host 0.0.0.0 --port ${PORT:-10000} --proxy-headers --forwarded-allow-ips='*'"]

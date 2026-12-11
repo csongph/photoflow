@@ -26,6 +26,18 @@ run.bat -> Create Event -> Copy INCOMING path -> ตั้งค่า tether so
 6. กด `Start Event`
 7. ถ่ายภาพจริง แล้วตรวจสถานะรูปและคิวจากหน้า Event
 
+## ความปลอดภัยและการเปิดใช้ผ่าน LAN
+
+ค่าเริ่มต้น `LOCAL_HOST=127.0.0.1` เปิดให้เข้าจากเครื่องนี้เท่านั้น หากต้องการให้มือถือหรือเครื่องอื่นใน Wi-Fi เข้าใช้งาน ให้แก้ `.env`:
+
+```env
+LOCAL_HOST=0.0.0.0
+ADMIN_PIN=ใส่รหัสของคุณ
+ADMIN_SESSION_SECRET=ใส่ค่าสุ่มระยะยาว (แนะนำ)
+```
+
+`ADMIN_PIN` ต้องเป็นตัวเลขอย่างน้อย 6 หลัก หรือรหัสผ่านอย่างน้อย 8 ตัวอักษร แอปจะไม่เริ่มถ้า bind กับเครือข่ายแต่ไม่มี PIN หากเว้น `ADMIN_SESSION_SECRET` ระบบใช้คีย์สุ่มในหน่วยความจำและผู้ดูแลต้อง login ใหม่หลัง restart อย่าแชร์ไฟล์ `.env`
+
 ## โครงสร้างระบบ
 
 - `local/`: FastAPI app สำหรับ UI, SQLite, watcher, processing, queue, recovery และ QR
@@ -67,6 +79,24 @@ CLOUD_API_URL=https://your-cloud-api.example.com
 ```
 
 เมื่อกำหนด `CLOUD_API_URL` และ `CLOUD_SYNC_TOKEN` แล้ว Local จะตรวจรายการ Event บน Cloud ทุก 60 วินาที และ mirror Event/สถานะรูปเข้าฐานข้อมูลในเครื่องโดยอัตโนมัติ ปรับช่วงเวลาได้ด้วย `CLOUD_EVENT_POLL_SECONDS` (อย่างน้อย 30 วินาที) การ mirror นี้นำเข้า metadata เท่านั้น ไฟล์ภาพเต็มยังเก็บใน Google Drive ตามเดิม
+
+## เพิกถอน Google token และตรวจ dependency
+
+หาก token หรือ secret เคยอยู่ใน clone/fork หรือ Git history ให้เพิกถอนก่อน แม้จะล้างประวัติภายหลังแล้ว:
+
+1. เปิด [Google Account permissions](https://myaccount.google.com/permissions) แล้วนำสิทธิ์ของ MomentLink ออก
+2. ใน Google Cloud Console สร้าง OAuth client secret ใหม่ และแทนค่าใน `.env` ของเครื่องที่ใช้งาน
+3. แจ้งผู้ที่ clone/fork repository ให้ลบสำเนาเดิมและรับ repository ใหม่หลังผู้ดูแลล้าง history แล้ว
+
+ตรวจ dependencies ด้วย:
+
+```powershell
+python -m pip install -r local/requirements.txt -r cloud/requirements.txt
+python -m pip install pip-audit
+python -m pip_audit -r local/requirements.txt -r cloud/requirements.txt
+```
+
+GitHub Actions รัน pytest และ pip-audit บน Windows และ Ubuntu ทุก push และ pull request
 
 ## แก้ปัญหาเบื้องต้น
 

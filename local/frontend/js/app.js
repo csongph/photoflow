@@ -1,5 +1,6 @@
 const $ = (q) => document.querySelector(q);
 let kioskState = null;
+let galleryMonitorTimer = null;
 function showToast(message, tone = "info") {
   let toast = document.querySelector("#appToast");
   if (!toast) {
@@ -22,6 +23,22 @@ const jsArg = (value) => JSON.stringify(String(value ?? ""))
   .replaceAll("<", "\\u003c")
   .replaceAll(">", "\\u003e");
 const html = (value) => String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" }[ch]));
+const safeImageUrl = value => {
+  try {
+    const url = new URL(String(value ?? ""), location.origin);
+    return url.origin === location.origin ? url.href : "";
+  } catch { return ""; }
+};
+const safeLinkUrl = value => {
+  try {
+    const url = new URL(String(value ?? ""), location.origin);
+    return url.origin === location.origin || url.protocol === "https:" ? url.href : "#";
+  } catch { return "#"; }
+};
+async function copyText(value) {
+  await navigator.clipboard.writeText(String(value ?? ""));
+  showToast("คัดลอกแล้ว", "success");
+}
 const publicGalleryExample = (baseUrl) => {
   try {
     const url = new URL(baseUrl || "https://your-domain.com/");
@@ -47,6 +64,18 @@ const checkLabels = {
   google_drive: "Google Drive"
 };
 function nav(active) {
+  const icons = {
+    dashboard: '<path d="M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z"/>',
+    setup: '<path d="m5 12 4 4L19 6"/><circle cx="12" cy="12" r="9"/>',
+    events: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+    gallery: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>',
+    archive: '<path d="M3 4h18v4H3zM5 8v12h14V8M9 12h6"/>',
+    diagnostics: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+    settings: '<path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.6a8 8 0 0 1-1.7 1l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.7-1l-1.7.6-1.4-2.4L7.3 15a8 8 0 0 1 0-2l-1.4-1.1 1.4-2.4 1.7.6a8 8 0 0 1 1.7-1l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.7 1l1.7-.6 1.4 2.4-1.4 1.1a8 8 0 0 1-.1 2Z"/>',
+    logout: '<path d="M10 17l5-5-5-5M15 12H3"/><path d="M12 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7"/>'
+  };
+  const icon = name => `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
+  const item = (name, label, href, key) => `<a class="${active === key ? "active" : ""}" href="${href}">${icon(key)}<span>${label}</span></a>`;
   return `<aside class="nav">
     <a class="brand" href="/" aria-label="CS.BXXM STUDIO หน้าหลัก">
       <span class="brand-mark">
@@ -60,16 +89,18 @@ function nav(active) {
         <small class="brand-sub">STUDIO CONTROL</small>
       </span>
     </a>
-    <p class="nav-caption">เมนูหลัก</p>
-    <a class="${active === "dashboard" ? "active" : ""}" href="/">แดชบอร์ด</a>
-    <a class="${active === "setup" ? "active" : ""}" href="/setup">เตรียมความพร้อม</a>
-    <a class="${active === "events" ? "active" : ""}" href="/events">งานถ่ายภาพ</a>
-    <a class="${active === "gallery" ? "active" : ""}" href="/gallery/local-preview">ตัวอย่างแกลเลอรี</a>
-    <a class="${active === "archive" ? "active" : ""}" href="/archive">คลังงาน</a>
-    <a class="${active === "diagnostics" ? "active" : ""}" href="/diagnostics">ตรวจระบบ</a>
-    <a class="${active === "settings" ? "active" : ""}" href="/settings">ตั้งค่า</a>
+    <p class="nav-caption">ภาพรวม</p>
+    ${item("dashboard", "แดชบอร์ด", "/", "dashboard")}
+    <p class="nav-caption nav-caption-spaced">จัดการงานถ่ายภาพ</p>
+    ${item("setup", "เตรียมความพร้อม", "/setup", "setup")}
+    ${item("events", "งานถ่ายภาพ", "/events", "events")}
+    ${item("gallery", "จัดการแกลเลอรี", "/gallery/local-preview", "gallery")}
+    ${item("archive", "คลังงาน", "/archive", "archive")}
+    <p class="nav-caption nav-caption-spaced">ระบบ</p>
+    ${item("diagnostics", "ตรวจสอบระบบ", "/diagnostics", "diagnostics")}
+    ${item("settings", "ตั้งค่า", "/settings", "settings")}
     <div class="nav-spacer"></div>
-    <a class="nav-logout" href="#" onclick="logoutAdmin(event)">ออกจากระบบ</a>
+    <a class="nav-logout" href="#" onclick="logoutAdmin(event)">${icon("logout")}<span>ออกจากระบบ</span></a>
   </aside>`;
 }
 
@@ -117,9 +148,9 @@ async function loadDashboard() {
       <button class="bad" onclick='endEvent(${jsArg(data.active_event.id)})'>End Event</button>
       <button class="bad" onclick='deleteEvent(${jsArg(data.active_event.id)}, ${jsArg(data.active_event.name)}, true, "dashboard")'>Delete Event</button>
     </div><div id="qrslot"></div>`;
-  $("#health").innerHTML = Object.entries(data.health).map(([k,v]) => `<div class="queue-line"><span>${k}</span><b>${v}</b></div>`).join("");
-  $("#queues").innerHTML = Object.entries(data.queues).map(([k,v]) => `<div class="queue-line"><span>${k}</span><b>${v}</b></div>`).join("") + `<div id="failedJobs"></div>`;
-  $("#thumbs").innerHTML = data.latest_photos.length ? data.latest_photos.map(p => `<div class="thumb">${p.thumb ? `<img src="${p.thumb}" alt="${html(p.filename)}">` : html(p.status)}<span class="thumb-status ${p.published && !p.hidden ? "ok" : p.hidden ? "bad" : ""}">${html(p.hidden ? "HIDDEN" : p.status)}</span></div>`).join("") : `<div class="thumb">No photos yet</div>`;
+  $("#health").innerHTML = Object.entries(data.health).map(([k,v]) => `<div class="queue-line"><span>${html(k)}</span><b>${html(v)}</b></div>`).join("");
+  $("#queues").innerHTML = Object.entries(data.queues).map(([k,v]) => `<div class="queue-line"><span>${html(k)}</span><b>${html(v)}</b></div>`).join("") + `<div id="failedJobs"></div>`;
+  $("#thumbs").innerHTML = data.latest_photos.length ? data.latest_photos.map(p => `<div class="thumb">${p.thumb ? `<img src="${html(safeImageUrl(p.thumb))}" alt="${html(p.filename)}">` : html(p.status)}<span class="thumb-status ${p.published && !p.hidden ? "ok" : p.hidden ? "bad" : ""}">${html(p.hidden ? "HIDDEN" : p.status)}</span></div>`).join("") : `<div class="thumb">No photos yet</div>`;
   loadPreflight(data.active_event.id);
   loadFailedJobs(data.active_event.id);
 }
@@ -142,7 +173,7 @@ async function openKioskModal(name, qrSrc, eventId) {
       </div>
       <div class="kiosk-heading"><span>CS.BXXM STUDIO</span><b>${html(name || "Photo Booth Live Gallery")}</b></div>
       <aside class="kiosk-floating-qr">
-        <div class="kiosk-qr-wrap"><img src="${qrSrc}" alt="QR Code สำหรับเปิดรูปภาพทั้งหมดของงาน"></div>
+        <div class="kiosk-qr-wrap"><img src="${html(safeImageUrl(qrSrc))}" alt="QR Code สำหรับเปิดรูปภาพทั้งหมดของงาน"></div>
         <strong>สแกน QR Code เพื่อดาวน์โหลดรูปภาพ</strong>
       </aside>
       <div class="kiosk-controls">
@@ -394,12 +425,12 @@ document.addEventListener("keydown", event => {
 });
 
 async function showQr(id, url, name = "") {
-  $("#qrslot").innerHTML = `<div class="qr-card"><div><p class="kicker">Guest Gallery QR</p><h2>ให้แขกสแกนเพื่อเปิดแกลเลอรี</h2><p class="muted">ลิงก์นี้คือหน้าที่ผู้ใช้ปลายทางเห็นจริง ใช้ทดสอบบนมือถือหรือส่งให้ทีมงานลองดาวน์โหลดรูปได้</p><div class="pathbox">${url}</div><div class="row" style="margin-top:12px"><a class="button" href="${url}" target="_blank">Open Gallery</a><button class="button secondary" onclick='openKioskPage(${jsArg(url)})'>📺 เปิดสไลด์โชว์</button><a class="button secondary" href="/api/events/${id}/qr.png" download>Save QR PNG</a><button class="secondary" onclick="navigator.clipboard.writeText('${url}')">Copy Link</button><button class="secondary" onclick="shareGallery('${url}', '${name || "CS.BXXM Gallery"}')">Copy LINE Text</button><button class="secondary" onclick="window.print()">Print</button></div></div><img class="qr" src="/api/events/${id}/qr.png" alt="Gallery QR"></div>`;
+  $("#qrslot").innerHTML = `<div class="qr-card"><div><p class="kicker">Guest Gallery QR</p><h2>ให้แขกสแกนเพื่อเปิดแกลเลอรี</h2><p class="muted">ลิงก์นี้คือหน้าที่ผู้ใช้ปลายทางเห็นจริง ใช้ทดสอบบนมือถือหรือส่งให้ทีมงานลองดาวน์โหลดรูปได้</p><div class="pathbox">${html(url)}</div><div class="row" style="margin-top:12px"><a class="button" href="${html(url)}" target="_blank" rel="noopener">Open Gallery</a><button class="button secondary" onclick='openKioskPage(${jsArg(url)})'>📺 เปิดสไลด์โชว์</button><a class="button secondary" href="/api/events/${encodeURIComponent(id)}/qr.png" download>Save QR PNG</a><button class="secondary" onclick='copyText(${jsArg(url)})'>Copy Link</button><button class="secondary" onclick='shareGallery(${jsArg(url)}, ${jsArg(name || "CS.BXXM Gallery")})'>Copy LINE Text</button><button class="secondary" onclick="window.print()">Print</button></div></div><img class="qr" src="/api/events/${encodeURIComponent(id)}/qr.png" alt="Gallery QR"></div>`;
 }
 async function loadPreflight(id) {
   const data = await api(`/api/events/${id}/preflight`);
   const driveFix = data.failed.some(c => c.key === "google_drive") ? `<div class="row" style="margin-top:12px"><a class="button secondary" href="/settings">Connect Google Drive</a><button class="secondary" onclick='disableDriveRequirement(${jsArg(id)})'>Start without Google Drive</button></div>` : "";
-  $("#preflight").innerHTML = `<div class="preflight-grid">${data.checks.map(c => `<div class="preflight-item ${c.ok ? "ok" : "fail"}"><b>${c.ok ? "PASS" : "FIX"}</b><span>${checkLabels[c.key] || c.key.replaceAll("_"," ")}</span><small>${c.message}</small></div>`).join("")}</div>${driveFix}`;
+  $("#preflight").innerHTML = `<div class="preflight-grid">${data.checks.map(c => `<div class="preflight-item ${c.ok ? "ok" : "fail"}"><b>${c.ok ? "PASS" : "FIX"}</b><span>${html(checkLabels[c.key] || c.key.replaceAll("_"," "))}</span><small>${html(c.message)}</small></div>`).join("")}</div>${driveFix}`;
 }
 async function shareGallery(url, name) {
   const text = `รูปภาพงาน ${name}\nเปิด Gallery และดาวน์โหลดรูปได้ที่:\n${url}`;
@@ -442,7 +473,7 @@ async function deleteEvent(id, name, allowFiles = true, returnTo = "events") {
 async function loadFailedJobs(id) {
   const jobs = await api(`/api/events/${id}/failed-jobs`);
   if (!jobs.length) return;
-  $("#failedJobs").innerHTML = `<hr><h2>Failed Jobs</h2><button class="secondary" onclick="retryAll('${id}')">Retry All</button>` + jobs.map(j => `<div class="queue-line"><span><b>${j.stage}</b><br><small class="muted">${j.error || "No error"} · attempts ${j.attempts}</small></span><button onclick="retryJob('${id}','${j.id}')">Retry</button></div>`).join("");
+  $("#failedJobs").innerHTML = `<hr><h2>Failed Jobs</h2><button class="secondary" onclick='retryAll(${jsArg(id)})'>Retry All</button>` + jobs.map(j => `<div class="queue-line"><span><b>${html(j.stage)}</b><br><small class="muted">${html(j.error || "No error")} · attempts ${html(j.attempts)}</small></span><button onclick='retryJob(${jsArg(id)},${jsArg(j.id)})'>Retry</button></div>`).join("");
 }
 async function retryJob(eventId, jobId) { await api(`/api/events/${eventId}/failed-jobs/${jobId}/retry`, { method: "POST" }); loadDashboard(); }
 async function retryAll(eventId) { await api(`/api/events/${eventId}/failed-jobs/retry-all`, { method: "POST" }); loadDashboard(); }
@@ -720,7 +751,7 @@ async function retryPhotoboothFrame(eventId) {
     const results = await uploadSelectedPhotoboothFrames(eventId, files);
     const reprocessed = await api(`/api/events/${eventId}/photos/reprocess`, { method: "POST" });
     const orientationNote = results.length === 1 ? " · รูปอีกแนวจะแสดงโดยไม่ใส่กรอบเพื่อรักษาสัดส่วน" : "";
-    status.innerHTML = `<div class="frame-upload-success">อัปโหลดกรอบ${results.map(item => `${item.orientation} ${item.width} × ${item.height} px`).join(" และ ")} สำเร็จ · ส่งรูปเก่า ${reprocessed.queued} รูปกลับไปประมวลผลแล้ว${orientationNote}</div>`;
+    status.innerHTML = `<div class="frame-upload-success">อัปโหลดกรอบ${results.map(item => `${html(item.orientation)} ${html(item.width)} × ${html(item.height)} px`).join(" และ ")} สำเร็จ · ส่งรูปเก่า ${html(reprocessed.queued)} รูปกลับไปประมวลผลแล้ว${html(orientationNote)}</div>`;
   } catch (err) {
     status.innerHTML = `<div class="frame-upload-error">อัปโหลดไม่สำเร็จ: ${html(err.message)} <button type="button" class="secondary" onclick='retryPhotoboothFrame(${jsArg(eventId)})'>ลองอีกครั้ง</button></div>`;
   }
@@ -734,7 +765,7 @@ async function renderEvents() {
 async function loadImportableEvents() {
   const data = await api("/api/events/importable");
   const rows = data.events.filter(e => !e.exists);
-  $("#importableList").innerHTML = `<hr><h2>Import From Local Folders</h2><p class="muted">Root: ${data.root_path}</p>` + (rows.map(e => `<div class="queue-line"><span><b>${e.name}</b><br><small class="muted">${e.finished_photos} finished photo(s) · ${e.path}</small></span><button type="button" onclick='importLocalEvent(${jsArg(e.path)})'>Import</button></div>`).join("") || `<p class="muted">ไม่มีงานใหม่ให้ import จากโฟลเดอร์นี้</p>`);
+  $("#importableList").innerHTML = `<hr><h2>Import From Local Folders</h2><p class="muted">Root: ${html(data.root_path)}</p>` + (rows.map(e => `<div class="queue-line"><span><b>${html(e.name)}</b><br><small class="muted">${html(e.finished_photos)} finished photo(s) · ${html(e.path)}</small></span><button type="button" onclick='importLocalEvent(${jsArg(e.path)})'>Import</button></div>`).join("") || `<p class="muted">ไม่มีงานใหม่ให้ import จากโฟลเดอร์นี้</p>`);
 }
 
 async function importLocalEvent(eventFolder, returnTo = "events") {
@@ -910,7 +941,8 @@ async function loadSettings() {
         <label><span>JPEG Quality</span><input name="jpeg_quality" type="number" min="70" max="98" value="${settings.jpeg_quality || 90}"></label>
         <label><span>Worker Count</span><input name="worker_count" type="number" min="1" max="6" value="${settings.worker_count || 2}"></label>
       </div>
-      <label><span>Cloud API URL</span><input name="cloud_api_url" value="${html(settings.cloud_api_url || "")}" placeholder="เว้นว่างได้ถ้ายังไม่ใช้ cloud worker"></label>
+      <label><span>Cloud API URL</span><input name="cloud_api_url" value="${html(settings.cloud_api_url || "")}" placeholder="https://photoflow-thcz.onrender.com"></label>
+      <p class="settings-hint">ใช้ URL ของ Cloud API (Render) ไม่ใช่ URL หน้า Gallery และตั้งค่า CLOUD_SYNC_TOKEN ใน .env ให้ตรงกับ Render ด้วย</p>
       <p class="settings-hint">แนะนำเริ่มที่ JPEG 90 และ 2 workers ถ้าเครื่องเริ่มหน่วงค่อยลด worker ลง</p>
     </section>
 
@@ -936,8 +968,8 @@ async function loadSetup() {
   </div>`);
   const data = await api("/api/diagnostics/readiness");
   $("#setupStatus").textContent = data.ok ? "READY" : "NEEDS FIX";
-  $("#setupSteps").innerHTML = data.steps.map(step => `<div class="queue-line"><span><b>${step.label}</b><br><small class="muted">${step.message}</small></span><span class="row"><b class="${step.ok ? "" : "badtext"}">${step.ok ? "PASS" : "FIX"}</b><a class="button secondary" href="${step.fix_url}">Open</a></span></div>`).join("");
-  $("#setupSummary").innerHTML = `<div class="pathbox">LAN IP: ${data.lan_ip || "not detected"}<br>Public Gallery Base: ${data.public_gallery_base_url}<br>Event Root: ${data.event_root}</div>${data.active_event ? `<p class="muted">Latest: ${data.active_event.event_name}<br>${data.active_event.gallery_url}</p>` : `<p class="muted">ยังไม่มีอีเวนต์ล่าสุด</p>`}`;
+  $("#setupSteps").innerHTML = data.steps.map(step => `<div class="queue-line"><span><b>${html(step.label)}</b><br><small class="muted">${html(step.message)}</small></span><span class="row"><b class="${step.ok ? "" : "badtext"}">${step.ok ? "PASS" : "FIX"}</b><a class="button secondary" href="${html(safeLinkUrl(step.fix_url))}">Open</a></span></div>`).join("");
+  $("#setupSummary").innerHTML = `<div class="pathbox">LAN IP: ${html(data.lan_ip || "not detected")}<br>Public Gallery Base: ${html(data.public_gallery_base_url)}<br>Event Root: ${html(data.event_root)}</div>${data.active_event ? `<p class="muted">Latest: ${html(data.active_event.event_name)}<br>${html(data.active_event.gallery_url)}</p>` : `<p class="muted">ยังไม่มีอีเวนต์ล่าสุด</p>`}`;
 }
 
 async function copyGalleryBaseUrl() {
@@ -973,14 +1005,14 @@ async function loadLocalFolders(path = "") {
   const target = path || "";
   const data = await api(`/api/settings/local-folders${target ? `?path=${encodeURIComponent(target)}` : ""}`);
   const current = data.current || "Computer";
-  $("#localFolderBrowser").innerHTML = `<div class="pathbox">${current}</div>
+  $("#localFolderBrowser").innerHTML = `<div class="pathbox">${html(current)}</div>
     <div class="row" style="margin:10px 0 12px">
       ${data.parent ? `<button type="button" class="secondary" onclick='loadLocalFolders(${jsArg(data.parent)})'>Up</button>` : ""}
       ${data.current && data.writable ? `<button type="button" onclick='setEventRootOption(${jsArg(data.current)})'>Use Current Folder</button>` : ""}
       ${data.current && data.can_create_child ? `<button type="button" class="secondary" onclick='createLocalFolder(${jsArg(data.current)})'>New Folder</button>` : ""}
       <span class="muted">${data.writable ? "เขียนไฟล์ได้" : data.current ? "โฟลเดอร์นี้ไม่มีสิทธิ์เขียน ให้เลือกโฟลเดอร์ย่อยหรือ Documents/Pictures แทน" : "เลือก drive หรือโฟลเดอร์ก่อน"}</span>
     </div>
-    <div class="folder-list">${data.folders.map(f => `<button type="button" class="folder-row" onclick='loadLocalFolders(${jsArg(f.path)})'><span>${f.name}</span><small>${f.path}</small></button>`).join("") || `<p class="muted">ไม่มีโฟลเดอร์ย่อย หรือระบบไม่มีสิทธิ์อ่าน</p>`}</div>`;
+    <div class="folder-list">${data.folders.map(f => `<button type="button" class="folder-row" onclick='loadLocalFolders(${jsArg(f.path)})'><span>${html(f.name)}</span><small>${html(f.path)}</small></button>`).join("") || `<p class="muted">ไม่มีโฟลเดอร์ย่อย หรือระบบไม่มีสิทธิ์อ่าน</p>`}</div>`;
 }
 
 async function createLocalFolder(parent) {
@@ -1015,7 +1047,9 @@ async function disconnectGoogle() {
 }
 
 function loadGalleryPreview() {
-  layout("gallery", `<div class="top hero-panel"><div><p class="kicker">Gallery Monitor</p><h1>จัดการแกลเลอรี</h1><p class="hero-note">รูปใหม่จะแสดงอัตโนมัติเมื่อพร้อม คุณสามารถซ่อน กู้คืน หรือประมวลผลรูปใหม่ได้จากหน้านี้</p></div><div class="row hero-actions-admin"><a id="openGuest" class="button secondary" href="#">เปิดแกลเลอรีผู้ชม</a><button id="rebuildGalleryBtn" class="secondary" type="button">สร้างรูปใหม่จากต้นฉบับ</button><button class="secondary" onclick="loadGalleryPreview()">รีเฟรช</button></div></div><section class="panel"><div class="preview-head"><div><h2>ข้อมูลที่ผู้เข้าชมเห็น</h2><p class="muted">ตั้งชื่อที่แสดงและช่องทางติดต่อของคุณบนหน้าแกลเลอรี</p></div></div><form id="guestSettingsForm" class="inline-form"><label><span>เครดิตหรือชื่อสตูดิโอ</span><input name="credit_text" placeholder="Photo Booth Experience by CS.BXXM STUDIO"></label><label><span>ช่องทางติดต่อของคุณ</span><input name="report_contact" placeholder="Instagram, LINE, อีเมล หรือเว็บไซต์"></label><button type="submit">บันทึกข้อมูล</button></form><div id="galleryFeatureSettings" class="gallery-feature-settings"></div></section><section class="panel" style="margin-top:16px"><div class="preview-head"><div><h2>สถานะรูปภาพ</h2><p class="muted">รูปใหม่จะแสดงในแกลเลอรีอัตโนมัติเมื่อพร้อม</p></div><div class="row"><button id="publishAllBtn" class="secondary" type="button">กู้คืนรูปที่ค้าง</button></div></div><div id="gallerySummary" class="review-summary"></div><div id="gallery" class="review-grid"></div></section>`);
+  clearInterval(galleryMonitorTimer);
+  galleryMonitorTimer = null;
+  layout("gallery", `<div class="top hero-panel"><div><p class="kicker">Gallery Monitor</p><h1>จัดการแกลเลอรี</h1><p class="hero-note">รูปใหม่จะแสดงอัตโนมัติเมื่อพร้อม คุณสามารถซ่อน กู้คืน หรือประมวลผลรูปใหม่ได้จากหน้านี้</p></div><div class="row hero-actions-admin"><a id="openGuest" class="button secondary" href="#">เปิดแกลเลอรีผู้ชม</a><button id="rebuildGalleryBtn" class="secondary" type="button">สร้างรูปใหม่จากต้นฉบับ</button><button class="secondary" onclick="loadGalleryPreview()">รีเฟรช</button></div></div><section class="panel"><div class="preview-head"><div><h2>ข้อมูลที่ผู้เข้าชมเห็น</h2><p class="muted">ตั้งชื่อ เครดิต และช่องทางติดต่อที่แสดงด้านท้ายแกลเลอรี</p></div></div><form id="guestSettingsForm" class="inline-form"><label><span>เครดิตหรือชื่อสตูดิโอ</span><input name="credit_text" placeholder="Photo Booth Experience by CS.BXXM STUDIO"></label><label><span>ช่องทางติดต่อของคุณ</span><input name="report_contact" placeholder="Instagram, LINE, อีเมล หรือเว็บไซต์"></label><label><span>Instagram username</span><input name="instagram_handle" placeholder="@yourstudio" maxlength="31"></label><button type="submit">บันทึกข้อมูล</button></form><div id="galleryFeatureSettings" class="gallery-feature-settings"></div></section><section class="panel" style="margin-top:16px"><div class="preview-head"><div><h2>สถานะรูปภาพ</h2><p class="muted">รูปใหม่จะแสดงในแกลเลอรีอัตโนมัติเมื่อพร้อม</p></div><div class="row"><button id="publishAllBtn" class="secondary" type="button">กู้คืนรูปที่ค้าง</button></div></div><div id="gallerySummary" class="review-summary"></div><div id="gallery" class="review-grid"></div></section>`);
   api("/api/dashboard").then(d => {
     if (!d.active_event) {
       $("#publishAllBtn").disabled = true;
@@ -1028,23 +1062,42 @@ function loadGalleryPreview() {
     return api(`/api/events/${d.active_event.id}/photos`).then(photos => ({ event: d.active_event, photos }));
   }).then(({ event, photos }) => {
     renderPhotoReview(event, photos);
+    if (event) {
+      galleryMonitorTimer = setInterval(async () => {
+        if (!document.querySelector("#gallery")) {
+          clearInterval(galleryMonitorTimer);
+          galleryMonitorTimer = null;
+          return;
+        }
+        try { renderPhotoReview(event, await api(`/api/events/${event.id}/photos`)); }
+        catch (error) { console.warn("Gallery status refresh failed", error); }
+      }, 5000);
+    }
   });
 }
 
 async function loadGuestSettings(eventId) {
   const settings = await api(`/api/events/${eventId}/gallery-settings`);
   const form = $("#guestSettingsForm");
-  for (const field of ["credit_text", "report_contact"]) {
-    form.elements[field].value = settings[field] || "";
-  }
+  form.elements.credit_text.value = settings.credit_text || "";
+  form.elements.report_contact.value = settings.report_contact || "";
+  form.elements.instagram_handle.value = `@${settings.instagram_handle || "cs.bxxm"}`;
   form.onsubmit = async (ev) => {
     ev.preventDefault();
     const submit = form.querySelector('[type="submit"]');
     submit.disabled = true;
     try {
       const values = Object.fromEntries(new FormData(form));
-      await api(`/api/events/${eventId}/gallery-settings`, { method: "POST", body: JSON.stringify(values) });
-      alert("บันทึกข้อมูลแกลเลอรีแล้ว");
+      const result = await api(`/api/events/${eventId}/gallery-settings`, { method: "POST", body: JSON.stringify(values) });
+      if (result.cloud_sync === "synced") {
+        alert("บันทึกแล้ว และอัปเดต Cloud เรียบร้อย");
+      } else if (result.cloud_sync === "queued") {
+        alert(`บันทึกในเครื่องแล้ว แต่ Cloud ยังไม่ยืนยันการอัปเดต ระบบจะลองซิงก์ใหม่\n\n${result.cloud_sync_error || "ตรวจสอบสถานะ Cloud Sync"}`);
+      } else if (result.cloud_sync === "not_configured") {
+        alert("บันทึกในเครื่องแล้ว แต่ยังไม่ได้ตั้งค่า Cloud API\n\nไปที่ Settings > Cloud API URL แล้วใส่ https://photoflow-thcz.onrender.com จากนั้นกด Save All Settings");
+      } else {
+        alert("บันทึกในเครื่องแล้ว แต่เซิร์ฟเวอร์ Local ที่เปิดอยู่ยังเป็นเวอร์ชันเก่าที่ไม่รายงานผล Cloud Sync\n\nปิดหน้าต่างที่รัน MomentLink ด้วย Ctrl+C แล้วเปิด Start-MomentLink.ps1 ใหม่");
+      }
     } catch (err) {
       alert(`บันทึกไม่สำเร็จ\n\n${err.message}`);
     } finally {
@@ -1061,40 +1114,86 @@ function renderPhotoReview(event, photos) {
   }
   const ready = photos.filter(p => p.thumbnail && p.preview);
   const published = ready.filter(p => p.published && !p.hidden).length;
-  const review = ready.filter(p => !p.published && !p.hidden).length;
+  const waiting = photos.filter(p => !p.hidden && p.upload_required && !photoUploadsComplete(p)).length;
+  const failed = photos.filter(p => photoUploadFailed(p) || p.publish_job?.state === "FAILED").length;
+  const review = ready.filter(p => !p.published && !p.hidden && !p.upload_required).length;
   const hidden = ready.filter(p => p.hidden).length;
-  $("#gallerySummary").innerHTML = `<div class="mini-metrics"><div><b>${ready.length}</b><span>พร้อมดู</span></div><div><b>${published}</b><span>ผู้ใช้เห็น</span></div><div><b>${review}</b><span>รอตรวจ</span></div><div><b>${hidden}</b><span>ซ่อน</span></div></div>`;
+  $("#gallerySummary").innerHTML = `<div class="mini-metrics"><div><b>${ready.length}</b><span>พร้อมดู</span></div><div><b>${published}</b><span>ผู้ใช้เห็น</span></div><div><b>${waiting}</b><span>รออัปโหลด</span></div><div><b>${failed}</b><span>มีข้อผิดพลาด</span></div><div><b>${review}</b><span>รอตรวจ</span></div><div><b>${hidden}</b><span>ซ่อน</span></div></div>`;
   $("#gallery").innerHTML = photos.map(p => photoReviewCard(event.id, p)).join("") || `<div class="empty-state"><b>ยังไม่มีรูปในระบบ</b><br><span>วางรูปจริงใน INCOMING แล้วระบบจะประมวลผล อัปโหลด และเผยแพร่ให้อัตโนมัติ</span></div>`;
+}
+
+function photoUploadsComplete(photo) {
+  const required = ["finished", "preview", "thumbnail"];
+  return required.every(kind => photo.uploads?.[kind]?.state === "UPLOADED");
+}
+
+function photoUploadFailed(photo) {
+  return Object.values(photo.uploads || {}).some(upload => upload.state === "FAILED") || photo.publish_job?.state === "FAILED";
+}
+
+function photoProgressLabel(photo) {
+  if (photo.hidden) return "HIDDEN · ซ่อนจากลูกค้า";
+  const uploads = photo.uploads || {};
+  const failed = Object.entries(uploads).filter(([, upload]) => upload.state === "FAILED");
+  if (failed.length) return `UPLOAD FAILED · ${failed.map(([kind]) => kind).join(", ")}`;
+  if (photo.publish_job?.state === "FAILED") return "PUBLISH FAILED · ลองเผยแพร่ซ้ำได้";
+  if (photo.upload_required) {
+    const uploaded = ["finished", "preview", "thumbnail"].filter(kind => uploads[kind]?.state === "UPLOADED").length;
+    if (uploaded < 3) return photo.published ? `เผยแพร่แล้วแต่ไฟล์ไม่ครบ (${uploaded}/3)` : uploaded ? `กำลังอัปโหลด ${uploaded}/3 ไฟล์` : (photo.status === "FAILED" ? "ประมวลผลไม่สำเร็จ" : "รออัปโหลดไฟล์รูป");
+    if (photo.published) return "PUBLISHED · ลูกค้าเห็นและดาวน์โหลดได้";
+    if (photo.publish_job?.state === "QUEUED" || photo.publish_job?.state === "RETRYING" || photo.publish_job?.state === "PROCESSING") return "ไฟล์ครบ · กำลังเผยแพร่";
+    return "ไฟล์ครบ · รอเผยแพร่";
+  }
+  return photo.status || "กำลังเตรียมรูป";
 }
 
 function photoReviewCard(eventId, p) {
   const ready = p.thumbnail && p.preview;
   const visible = p.published && !p.hidden;
-  const status = p.hidden ? "HIDDEN" : p.published ? "PUBLISHED" : p.status;
-  const img = ready ? `<a href="${p.preview}" target="_blank"><img src="${p.thumbnail}" alt="${html(p.filename)}"></a>` : `<div class="review-placeholder">${html(p.status || "WAITING")}</div>`;
-  const publish = ready && !visible ? `<button type="button" onclick='publishPhoto(${jsArg(eventId)}, ${jsArg(p.id)})'>เผยแพร่</button>` : "";
+  const status = photoProgressLabel(p);
+  const img = ready ? `<a href="${html(safeLinkUrl(p.preview))}" target="_blank" rel="noopener"><img src="${html(safeImageUrl(p.thumbnail))}" alt="${html(p.filename)}"></a>` : `<div class="review-placeholder">${html(p.status || "WAITING")}</div>`;
+  const publish = ready && !visible && (!p.upload_required || photoUploadsComplete(p)) && p.publish_job?.state !== "FAILED" ? `<button type="button" onclick='publishPhoto(${jsArg(eventId)}, ${jsArg(p.id)})'>เผยแพร่</button>` : "";
   const hideLabel = p.hidden ? "แสดงรูป" : "ซ่อนรูป";
   const hide = ready ? `<button type="button" class="secondary" onclick='setPhotoHidden(${jsArg(eventId)}, ${jsArg(p.id)}, ${p.hidden ? "false" : "true"})'>${hideLabel}</button>` : "";
   const retry = `<button type="button" class="secondary" onclick='rebuildOnePhoto(${jsArg(eventId)}, ${jsArg(p.id)})'>ทำรูปใหม่</button>`;
+  const retryUpload = p.upload_required && !photoUploadsComplete(p) && (photoUploadFailed(p) || p.status === "AWAITING_UPLOAD")
+    ? `<button type="button" class="secondary" onclick='retryPhotoUpload(${jsArg(eventId)}, ${jsArg(p.id)})'>ลองอัปโหลดรูปนี้อีกครั้ง</button>` : "";
+  const retryPublish = p.upload_required && photoUploadsComplete(p) && !p.published
+    ? `<button type="button" class="secondary" onclick='publishPhoto(${jsArg(eventId)}, ${jsArg(p.id)})'>ลองเผยแพร่อีกครั้ง</button>` : "";
+  const uploadErrors = Object.entries(p.uploads || {}).filter(([, upload]) => upload.error).map(([kind, upload]) => `${kind}: ${upload.error}`);
+  const errorText = uploadErrors.join(" · ") || p.publish_job?.error || p.error;
   return `<article class="review-card ${visible ? "is-live" : p.hidden ? "is-hidden" : ""}">
     <div class="review-media">${img}<span class="review-badge">${html(status)}</span></div>
-    <div class="review-body"><b>${html(p.filename)}</b>${p.error ? `<small class="badtext">${html(p.error)}</small>` : `<small class="muted">${visible ? "กำลังแสดงในฝั่งผู้ใช้" : p.hidden ? "ซ่อนจากฝั่งผู้ใช้" : "ยังไม่แสดงในฝั่งผู้ใช้"}</small>`}<div class="row">${publish}${hide}${retry}</div></div>
+    <div class="review-body"><b>${html(p.filename)}</b>${errorText ? `<small class="badtext">${html(errorText)}</small>` : `<small class="muted">${html(status)}</small>`}<div class="row">${publish}${hide}${retryUpload}${retryPublish}${retry}</div></div>
   </article>`;
 }
 
 async function publishPhoto(eventId, photoId) {
   try {
-    await api(`/api/events/${eventId}/photos/${photoId}/publish`, { method: "POST" });
+    const result = await api(`/api/events/${eventId}/photos/${photoId}/publish`, { method: "POST" });
+    if (result.queued) showToast("กำลังอัปโหลดและเผยแพร่รูป เมื่องานครบแล้วลูกค้าจะเห็นและดาวน์โหลดได้ทันที", "info");
     loadGalleryPreview();
   } catch (err) {
     alert(`Publish ไม่สำเร็จ\n\n${err.message}`);
   }
 }
 
+async function retryPhotoUpload(eventId, photoId) {
+  try {
+    const result = await api(`/api/events/${eventId}/photos/${photoId}/retry-upload`, { method: "POST" });
+    showToast(result.queued ? `เข้าคิวอัปโหลด ${result.queued} ไฟล์แล้ว` : result.already_queued ? "รูปนี้กำลังอัปโหลดอยู่แล้ว" : "รูปนี้มีไฟล์ครบแล้ว", "info");
+    loadGalleryPreview();
+  } catch (err) {
+    showToast(`เริ่มอัปโหลดใหม่ไม่ได้: ${err.message}`, "error");
+  }
+}
+
 async function publishAllPhotos(eventId) {
   if (!confirm("Publish รูปที่พร้อมทั้งหมดให้ผู้ใช้เห็นใน Gallery?")) return;
   const result = await api(`/api/events/${eventId}/photos/publish-all`, { method: "POST" });
-  alert(`Publish แล้ว ${result.published} รูป${result.blocked ? `\nข้าม ${result.blocked} รูปที่ยังไม่พร้อมหรือยังไม่ขึ้น Google Drive` : ""}`);
+  const queued = Number(result.queued || 0);
+  const completed = Math.max(0, Number(result.published || 0) - queued);
+  alert(`${queued ? `เข้าคิวเผยแพร่ ${queued} รูป` : `Publish แล้ว ${completed} รูป`}${result.blocked ? `\nข้าม ${result.blocked} รูปที่ยังไม่พร้อมหรือยังอัปโหลดไม่ครบ` : ""}`);
   loadGalleryPreview();
 }
 
@@ -1116,7 +1215,7 @@ async function rebuildOnePhoto(eventId, photoId) {
 async function loadArchive() {
   layout("archive", `<div class="top hero-panel"><div><p class="kicker">CS.BXXM STUDIO</p><h1>คลังงานถ่ายภาพ</h1><p class="hero-note">รวมงานถ่ายที่ผ่านมา เปิดแกลเลอรี และแชร์ลิงก์ได้</p></div></div><section class="panel"><div class="preview-head"><div><h2>งานทั้งหมด</h2><p class="muted">แสดงงานทั้งหมดจากฐานข้อมูลในเครื่อง</p></div><button class="secondary" onclick="loadArchive()">รีเฟรช</button></div><div id="archiveList"></div></section>`);
   const events = await api("/api/events");
-  $("#archiveList").innerHTML = events.map(e => `<div class="queue-line"><span><b>${e.name}</b><br><small class="muted">${e.status} · ${e.root_path}</small></span><span class="row"><a class="button secondary" href="${e.gallery_url}" target="_blank">เปิดแกลเลอรี</a><button class="secondary" onclick='shareGallery(${jsArg(e.gallery_url)}, ${jsArg(e.name)})'>แชร์</button><button onclick='startEvent(${jsArg(e.id)})'>เริ่มงาน</button><button class="bad" onclick='deleteEvent(${jsArg(e.id)}, ${jsArg(e.name)}, true, "archive")'>ลบงาน</button></span></div>`).join("") || `<p class="muted">ยังไม่มีงานในคลัง</p>`;
+  $("#archiveList").innerHTML = events.map(e => `<div class="queue-line"><span><b>${html(e.name)}</b><br><small class="muted">${html(e.status)} · ${html(e.root_path)}</small></span><span class="row"><a class="button secondary" href="${html(safeLinkUrl(e.gallery_url))}" target="_blank" rel="noopener">เปิดแกลเลอรี</a><button class="secondary" onclick='shareGallery(${jsArg(e.gallery_url)}, ${jsArg(e.name)})'>แชร์</button><button onclick='startEvent(${jsArg(e.id)})'>เริ่มงาน</button><button class="bad" onclick='deleteEvent(${jsArg(e.id)}, ${jsArg(e.name)}, true, "archive")'>ลบงาน</button></span></div>`).join("") || `<p class="muted">ยังไม่มีงานในคลัง</p>`;
 }
 
 async function loadDiagnostics() {
@@ -1129,10 +1228,10 @@ function renderDiagnostics(data) {
     const label = k.replace(/^package_/, "package: ").replaceAll("_"," ");
     const tone = v.status === "FAIL" ? "badtext" : v.status === "WARN" ? "warntext" : v.status === "OPTIONAL" ? "optionaltext" : "";
     const required = v.required ? "จำเป็น" : "ไม่บังคับ";
-    return `<div class="queue-line diag-line"><span><b>${label}</b><br><small class="muted">${html(v.message)}</small></span><span class="diag-status"><small>${required}</small><b class="${tone}">${v.status}</b></span></div>`;
+    return `<div class="queue-line diag-line"><span><b>${html(label)}</b><br><small class="muted">${html(v.message)}</small></span><span class="diag-status"><small>${required}</small><b class="${tone}">${html(v.status)}</b></span></div>`;
   }).join("");
-  $("#diagQueues").innerHTML = Object.entries(data.queues).map(([k,v]) => `<div class="queue-line"><span>${k.replaceAll("_"," ")}</span><b>${v}</b></div>`).join("");
-  $("#diagDb").innerHTML = Object.entries(data.database || {}).map(([k,v]) => `<div class="queue-line"><span>${k.replaceAll("_"," ")}</span><b>${v}</b></div>`).join("");
+  $("#diagQueues").innerHTML = Object.entries(data.queues).map(([k,v]) => `<div class="queue-line"><span>${html(k.replaceAll("_"," "))}</span><b>${html(v)}</b></div>`).join("");
+  $("#diagDb").innerHTML = Object.entries(data.database || {}).map(([k,v]) => `<div class="queue-line"><span>${html(k.replaceAll("_"," "))}</span><b>${html(v)}</b></div>`).join("");
 }
 async function runSystemTest() {
   const data = await api("/api/diagnostics/system-test", { method: "POST" });

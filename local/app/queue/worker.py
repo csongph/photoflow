@@ -22,12 +22,66 @@ log = logging.getLogger("photoflow")
 REQUIRED_GALLERY_UPLOADS = {"finished", "preview", "thumbnail"}
 
 
+class PublishDeferred(RuntimeError):
+    """A publish job is waiting for an event or its Drive uploads."""
+
+
+def required_uploads_done(db, photo_id: str) -> bool:
+    uploaded = {
+        upload.variant
+        for upload in db.query(Upload).filter(
+            Upload.photo_id == photo_id,
+            Upload.variant.in_(REQUIRED_GALLERY_UPLOADS),
+            Upload.state == "UPLOADED",
+            Upload.object_id != "",
+        )
+    }
+    return REQUIRED_GALLERY_UPLOADS.issubset(uploaded)
+
+
+def recover_publish_jobs(db, event_id: str | None = None) -> None:
+    query = db.query(Photo).filter(
+        Photo.published.is_(False),
+        Photo.hidden.is_(False),
+        Photo.status.in_(("PROCESSED", "AWAITING_REVIEW")),
+        Photo.finished_path != "",
+    )
+    if event_id:
+        query = query.filter(Photo.event_id == event_id)
+    for photo in query.all():
+        event = db.get(Event, photo.event_id)
+        if not event or event.publishing_paused or not auto_publish_enabled(event):
+            continue
+        if gallery_uploads_required(event) and not required_uploads_done(db, photo.id):
+            continue
+        pending = db.query(Job).filter(
+            Job.event_id == event.id,
+            Job.photo_id == photo.id,
+            Job.type == "PUBLISH_PHOTO",
+            Job.state.in_(("QUEUED", "RETRYING", "PROCESSING")),
+        ).first()
+        if pending:
+            if pending.state != "PROCESSING":
+                pending.state = "QUEUED"
+                pending.attempts = 0
+                pending.error = ""
+                pending.available_at = datetime.utcnow()
+        else:
+            db.add(Job(event_id=event.id, photo_id=photo.id, type="PUBLISH_PHOTO", priority=70))
+    db.commit()
+
+
 def drive_required(event: Event) -> bool:
     try:
         drive = json.loads(event.drive_json or "{}")
     except json.JSONDecodeError:
         drive = {}
     return bool(drive.get("upload_finished_photos"))
+
+
+def gallery_uploads_required(event: Event) -> bool:
+    """Cloud galleries need remote variants even when Drive upload is optional locally."""
+    return drive_required(event) or cloud_sync_enabled()
 
 
 def auto_publish_enabled(event: Event) -> bool:
@@ -48,7 +102,7 @@ class JobWorker:
         self.threads: list[threading.Thread] = []
         self._claim_lock = threading.Lock()
         self._cloud_poll_thread: threading.Thread | None = None
-        self._last_cloud_poll = 0.0
+        self._last_cloud_poll = float("-inf")
 
     def start(self) -> None:
         if self.threads:
@@ -63,26 +117,7 @@ class JobWorker:
 
     def _recover_publish_jobs(self) -> None:
         with SessionLocal() as db:
-            photos = db.query(Photo).filter(
-                Photo.published == False,
-                Photo.hidden == False,
-                Photo.status.in_(["PROCESSED", "AWAITING_REVIEW"]),
-                Photo.finished_path != "",
-            ).all()
-            for photo in photos:
-                event = db.get(Event, photo.event_id)
-                if not event or event.publishing_paused or not auto_publish_enabled(event):
-                    continue
-                if drive_required(event) and not self._required_uploads_done(db, photo.id):
-                    continue
-                pending = db.query(Job).filter(
-                    Job.photo_id == photo.id,
-                    Job.type == "PUBLISH_PHOTO",
-                    Job.state.in_(["QUEUED", "RETRYING", "PROCESSING"]),
-                ).first()
-                if not pending:
-                    db.add(Job(event_id=event.id, photo_id=photo.id, type="PUBLISH_PHOTO", priority=70))
-            db.commit()
+            recover_publish_jobs(db)
 
     def stop(self) -> None:
         self.stop_event.set()
@@ -119,9 +154,17 @@ class JobWorker:
                 if time.monotonic() - self._last_cloud_poll >= import_interval:
                     try:
                         from ..routers.events import import_cloud_events
-                        cloud_events = list_cloud_events(strict=True)
+                        with SessionLocal() as db:
+                            cursor_setting = db.get(Setting, "last_cloud_events_updated_since")
+                            cursor = cursor_setting.value if cursor_setting and cursor_setting.value else None
+                        cloud_events = list_cloud_events(strict=True, updated_since=cursor)
                         with SessionLocal() as db:
                             result = import_cloud_events(db, cloud_events)
+                            latest = max((str(row.get("updated_at") or "") for row in cloud_events), default="")
+                            if latest:
+                                latest_cursor = datetime.fromisoformat(latest.replace("Z", "+00:00")) + timedelta(microseconds=1)
+                                db.merge(Setting(key="last_cloud_events_updated_since", value=latest_cursor.isoformat()))
+                                db.commit()
                         self._last_cloud_poll = time.monotonic()
                         if result["created"] or result["updated"]:
                             log.info("Cloud event import: imported %s new event(s), updated %s", result["created"], result["updated"])
@@ -132,21 +175,40 @@ class JobWorker:
     def _enqueue_cloud_repairs(self, db, cloud_events: list[dict]) -> dict[str, int]:
         """Queue local published data that is missing from Cloud for automatic recovery."""
         remote_photos: dict[str, set[str]] = {}
+        remote_photo_variants: dict[str, dict[str, set[str]]] = {}
         remote_ids: set[str] = set()
         for remote in cloud_events:
             public_id = str(remote.get("public_id") or "").strip()
             if not public_id:
                 continue
             remote_ids.add(public_id)
-            if isinstance(remote.get("photo_ids"), list):
-                remote_photos[public_id] = {str(photo_id).strip() for photo_id in remote["photo_ids"] if photo_id}
-            else:
-                photos = remote.get("photos") if isinstance(remote.get("photos"), list) else []
+            photos = remote.get("photos") if isinstance(remote.get("photos"), list) else None
+            if photos is not None:
                 remote_photos[public_id] = {
                     str(photo.get("local_photo_id") or "").strip()
                     for photo in photos
                     if isinstance(photo, dict) and photo.get("published") is True and photo.get("local_photo_id")
                 }
+                remote_photo_variants[public_id] = {
+                    str(photo.get("local_photo_id") or "").strip(): {
+                        str(variant.get("kind") or "").strip()
+                        for variant in photo.get("variants", [])
+                        if isinstance(variant, dict) and variant.get("kind")
+                    }
+                    for photo in photos
+                    if isinstance(photo, dict) and photo.get("published") is True and photo.get("local_photo_id")
+                }
+            elif isinstance(remote.get("photo_ids"), list):
+                remote_photos[public_id] = {str(photo_id).strip() for photo_id in remote["photo_ids"] if photo_id}
+                remote_photo_variants[public_id] = {}
+            else:
+                photos = []
+                remote_photos[public_id] = {
+                    str(photo.get("local_photo_id") or "").strip()
+                    for photo in photos
+                    if isinstance(photo, dict) and photo.get("published") is True and photo.get("local_photo_id")
+                }
+                remote_photo_variants[public_id] = {}
 
         queued_events = queued_photos = 0
         local_events = db.query(Event).all()
@@ -184,6 +246,59 @@ class JobWorker:
                 if event_missing:
                     continue
                 if photo.id in present_photo_ids:
+                    remote_kinds = remote_photo_variants.get(event.public_id, {}).get(photo.id)
+                    if remote_kinds is None:
+                        continue
+                    missing_kinds = REQUIRED_GALLERY_UPLOADS - remote_kinds
+                    if not missing_kinds:
+                        continue
+                    needs_upload = False
+                    repair_possible = True
+                    for kind in missing_kinds:
+                        path = getattr(photo, {"finished": "finished_path", "preview": "preview_path", "thumbnail": "thumbnail_path"}[kind], "")
+                        upload = db.query(Upload).filter(Upload.photo_id == photo.id, Upload.variant == kind).first()
+                        if upload and upload.state in {"READY_TO_UPLOAD", "FAILED"}:
+                            repair_possible = False
+                            continue
+                        if not path or not Path(path).is_file():
+                            repair_possible = False
+                            continue
+                        if upload and upload.state == "UPLOADING":
+                            needs_upload = True
+                            continue
+                        pending_upload = db.query(Job.id).filter(
+                            Job.event_id == event.id,
+                            Job.photo_id == photo.id,
+                            Job.type == "UPLOAD_VARIANT",
+                            Job.state.in_(active_states),
+                            Job.payload_json.contains(upload.id if upload else ""),
+                        ).first() if upload else None
+                        if pending_upload:
+                            needs_upload = True
+                            continue
+                        if not upload:
+                            upload = Upload(event_id=event.id, photo_id=photo.id, variant=kind, local_path=path)
+                            db.add(upload)
+                            db.flush()
+                        upload.local_path = path
+                        # The Cloud index says this variant is absent, so an
+                        # old Drive object ID cannot be trusted as proof of upload.
+                        upload.object_id = ""
+                        upload.state = "QUEUED"
+                        upload.error = ""
+                        db.add(Job(event_id=event.id, photo_id=photo.id, type="UPLOAD_VARIANT", priority=25, payload_json=json.dumps({"upload_id": upload.id})))
+                        queued_photos += 1
+                        needs_upload = True
+                    if not needs_upload and repair_possible:
+                        pending_photo = db.query(Job.id).filter(
+                            Job.event_id == event.id,
+                            Job.photo_id == photo.id,
+                            Job.type == "SYNC_PHOTO",
+                            Job.state.in_(active_states),
+                        ).first()
+                        if not pending_photo:
+                            db.add(Job(event_id=event.id, photo_id=photo.id, type="SYNC_PHOTO", priority=35))
+                            queued_photos += 1
                     continue
                 pending_photo = db.query(Job.id).filter(
                     Job.event_id == event.id,
@@ -264,6 +379,15 @@ class JobWorker:
                     self._sync_photo(db, job)
                 job.state = "PROCESSED"
                 db.commit()
+            except PublishDeferred as exc:
+                db.rollback()
+                current_job = db.get(Job, job_id)
+                if current_job is not None:
+                    current_job.state = "RETRYING"
+                    current_job.attempts = max(0, current_job.attempts - 1)
+                    current_job.available_at = datetime.utcnow() + timedelta(seconds=30)
+                    current_job.error = str(exc)[:2000]
+                    db.commit()
             except Exception as exc:
                 log.exception("Job failed: %s", job_id)
                 db.rollback()
@@ -302,14 +426,17 @@ class JobWorker:
                 upload.state = "QUEUED"
                 upload.error = ""
             db.add(Job(event_id=event.id, photo_id=photo.id, type="UPLOAD_VARIANT", priority=30, payload_json=json.dumps({"upload_id": upload.id})))
-        if drive_required(event) and self._required_uploads_done(db, photo.id):
-            if auto_publish_enabled(event) and not event.publishing_paused:
-                db.add(Job(event_id=event.id, photo_id=photo.id, type="PUBLISH_PHOTO", priority=70))
-            elif not auto_publish_enabled(event):
-                photo.status = "AWAITING_REVIEW"
-        elif not drive_required(event) and not event.publishing_paused and auto_publish_enabled(event):
+        if gallery_uploads_required(event):
+            if self._required_uploads_done(db, photo.id):
+                if not event.publishing_paused and auto_publish_enabled(event):
+                    db.add(Job(event_id=event.id, photo_id=photo.id, type="PUBLISH_PHOTO", priority=70))
+                elif not auto_publish_enabled(event):
+                    photo.status = "AWAITING_REVIEW"
+            else:
+                photo.status = "AWAITING_UPLOAD"
+        elif not gallery_uploads_required(event) and not event.publishing_paused and auto_publish_enabled(event):
             db.add(Job(event_id=event.id, photo_id=photo.id, type="PUBLISH_PHOTO", priority=70))
-        elif not drive_required(event) and not auto_publish_enabled(event):
+        elif not gallery_uploads_required(event) and not auto_publish_enabled(event):
             photo.status = "AWAITING_REVIEW"
         db.commit()
 
@@ -318,36 +445,48 @@ class JobWorker:
         upload = db.get(Upload, payload.get("upload_id"))
         if not upload:
             return
-        if upload.state == "UPLOADED" and upload.object_id:
-            return
+        already_uploaded = bool(upload.object_id)
         if not Path(upload.local_path).exists():
             raise RuntimeError("Variant file is missing")
-        refresh_token = (db.get(Setting, "google_refresh_token").value if db.get(Setting, "google_refresh_token") else "")
+        from ..routers.google import google_refresh_token
+
+        refresh_token = google_refresh_token(db)
         root_folder = (db.get(Setting, "drive_root").value if db.get(Setting, "drive_root") else "CS.BXXM Events")
         provider = env_provider(refresh_token, root_folder)
         if not provider.configured:
             upload.state = "READY_TO_UPLOAD"
             upload.error = "Google Drive is not connected; waiting for setup."
+            event = db.get(Event, upload.event_id)
+            photo = db.get(Photo, upload.photo_id)
+            if event and photo and cloud_sync_enabled():
+                photo.status = "AWAITING_UPLOAD"
             db.commit()
             return
         event = db.get(Event, upload.event_id)
         photo = db.get(Photo, upload.photo_id)
         remote_key = drive_filename(event, upload)
-        upload.state = "UPLOADING"
-        db.commit()
+        result = {"id": upload.object_id} if already_uploaded else None
         try:
-            result = provider.upload_file(Path(upload.local_path), remote_key, "")
+            if not already_uploaded:
+                upload.state = "UPLOADING"
+                db.commit()
+                result = provider.upload_file(Path(upload.local_path), remote_key, "")
+                upload.object_id = result["id"]
+                upload.state = "UPLOADED"
+                upload.error = ""
+                db.commit()
+            assert result is not None
+            provider.ensure_public_permission(upload.object_id)
         except GoogleAuthorizationExpired as exc:
             token_setting = db.get(Setting, "google_refresh_token")
             if token_setting:
                 token_setting.value = ""
-            upload.state = "READY_TO_UPLOAD"
+            upload.state = "UPLOADED" if upload.object_id else "READY_TO_UPLOAD"
             upload.error = str(exc)
             db.commit()
             log.warning("Google Drive authorization expired; uploads paused until reconnect")
             return
         upload.state = "UPLOADED"
-        upload.object_id = result["id"]
         upload.error = ""
         all_gallery_files_uploaded = False
         if photo:
@@ -361,7 +500,7 @@ class JobWorker:
             # SessionLocal disables autoflush, so persist the completed upload
             # before checking whether every required file is ready to publish.
             db.flush()
-            all_gallery_files_uploaded = bool(event and drive_required(event) and self._required_uploads_done(db, photo.id))
+            all_gallery_files_uploaded = bool(event and gallery_uploads_required(event) and self._required_uploads_done(db, photo.id))
             if all_gallery_files_uploaded and not photo.published:
                 if auto_publish_enabled(event):
                     db.add(Job(event_id=event.id, photo_id=photo.id, type="PUBLISH_PHOTO", priority=70))
@@ -383,16 +522,10 @@ class JobWorker:
         photo = db.get(Photo, job.photo_id)
         if not event or not photo:
             return
-        if drive_required(event) and not self._required_uploads_done(db, photo.id):
-            job.state = "RETRYING"
-            job.available_at = datetime.utcnow() + timedelta(seconds=20)
-            db.commit()
-            raise RuntimeError("Waiting for Google Drive uploads before publishing")
+        if gallery_uploads_required(event) and not self._required_uploads_done(db, photo.id):
+            raise PublishDeferred("Waiting for Google Drive uploads before publishing")
         if event.publishing_paused:
-            job.state = "RETRYING"
-            job.available_at = datetime.utcnow() + timedelta(seconds=15)
-            db.commit()
-            raise RuntimeError("Publishing is paused")
+            raise PublishDeferred("Publishing is paused")
         if not auto_publish_enabled(event):
             photo.status = "AWAITING_REVIEW"
             db.commit()
@@ -400,8 +533,9 @@ class JobWorker:
         photo.published = True
         photo.hidden = False
         photo.status = "PUBLISHED"
-        db.commit()
+        db.flush()
         sync_photo(event, photo, strict=cloud_sync_enabled())
+        db.commit()
 
     def _sync_event(self, db, job: Job) -> None:
         event = db.get(Event, job.event_id)
@@ -429,16 +563,7 @@ class JobWorker:
             sync_photo(event, photo, strict=cloud_sync_enabled())
 
     def _required_uploads_done(self, db, photo_id: str) -> bool:
-        uploaded = {
-            upload.variant
-            for upload in db.query(Upload).filter(
-                Upload.photo_id == photo_id,
-                Upload.variant.in_(REQUIRED_GALLERY_UPLOADS),
-                Upload.state == "UPLOADED",
-                Upload.object_id != "",
-            )
-        }
-        return REQUIRED_GALLERY_UPLOADS.issubset(uploaded)
+        return required_uploads_done(db, photo_id)
 
     def _fail_or_retry(self, db, job: Job, error: str) -> None:
         job.error = error[:2000]
@@ -447,6 +572,15 @@ class JobWorker:
             job.available_at = datetime.utcnow() + timedelta(seconds=min(1800, 2 ** job.attempts))
         else:
             job.state = "FAILED"
+            if job.type == "UPLOAD_VARIANT":
+                try:
+                    upload_id = json.loads(job.payload_json or "{}").get("upload_id")
+                except (TypeError, json.JSONDecodeError):
+                    upload_id = None
+                upload = db.get(Upload, upload_id) if upload_id else None
+                if upload:
+                    upload.state = "FAILED"
+                    upload.error = error[:2000]
             photo = db.get(Photo, job.photo_id) if job.photo_id else None
             if photo and not photo.finished_path:
                 photo.status = "FAILED"

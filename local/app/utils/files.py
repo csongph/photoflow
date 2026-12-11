@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -23,9 +24,13 @@ def safe_slug(value: str) -> str:
 
 
 def sanitize_filename(value: str) -> str:
-    name = Path(value).name
-    name = re.sub(r"[^A-Za-z0-9._ -]+", "_", name)
-    return name[:180] or "photo"
+    name = str(value or "").replace("\\", "/").split("/")[-1]
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
+    name = name.rstrip(" .")[:180].rstrip(" .")
+    stem = name.split(".", 1)[0].upper()
+    if re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])", stem):
+        name = f"_{name}"
+    return name or "photo"
 
 
 def unique_path(path: Path) -> Path:
@@ -50,6 +55,16 @@ def is_raw(path: Path) -> bool:
 
 
 def guess_mime(path: Path) -> str:
+    image_mime_types = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".tif": "image/tiff",
+        ".tiff": "image/tiff",
+    }
+    image_mime = image_mime_types.get(path.suffix.lower())
+    if image_mime:
+        return image_mime
     try:
         guessed = mimetypes.guess_type(path.name)[0]
     except PermissionError:
@@ -57,13 +72,7 @@ def guess_mime(path: Path) -> str:
         guessed = None
     if guessed:
         return guessed
-    return {
-        ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg",
-        ".png": "image/png",
-        ".tif": "image/tiff",
-        ".tiff": "image/tiff",
-    }.get(path.suffix.lower(), "application/octet-stream")
+    return "application/octet-stream"
 
 
 def sha256_file(path: Path) -> str:
@@ -95,11 +104,34 @@ def wait_until_stable(path: Path, checks: int = 3, interval: float = 0.6, timeou
     return False
 
 
-def atomic_copy(src: Path, dest: Path) -> None:
+def atomic_copy(src: Path, dest: Path) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(dest.name + ".processing.tmp")
-    shutil.copy2(src, tmp)
-    os.replace(tmp, dest)
+    tmp = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        shutil.copy2(src, tmp)
+        stem = dest.stem[:150]
+        for index in range(10_000):
+            candidate = dest if index == 0 else dest.with_name(f"{stem}_{index:04d}{dest.suffix}")
+            try:
+                os.link(tmp, candidate)
+                return candidate
+            except FileExistsError:
+                continue
+            except PermissionError:
+                # Windows hosts may deny hard-link creation even for files on
+                # the same volume. A same-directory rename is still atomic and
+                # fails when the destination already exists, so it preserves
+                # the no-overwrite guarantee under concurrent imports.
+                if os.name != "nt":
+                    raise
+                try:
+                    os.rename(tmp, candidate)
+                    return candidate
+                except FileExistsError:
+                    continue
+        raise RuntimeError(f"Could not allocate a unique filename for {dest.name}")
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def atomic_json(path: Path, data: dict[str, Any]) -> None:

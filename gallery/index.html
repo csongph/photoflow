@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#0b0f14">
+  <meta name="theme-color" content="#FAF9F6">
   <meta name="description" content="CS.BXXM STUDIO - Real-time Photo Booth & Event Gallery">
   <title>CS.BXXM STUDIO · Event Gallery</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/gallery.css?v=20261123-slideshow-title-wrap-1">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Sarabun:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/gallery.css?v=20261211-warm-minimal-4">
 </head>
 <body class="theme-dark">
   <!-- Top Navigation -->
@@ -55,7 +55,7 @@
         <p class="section-eyebrow">PRIVATE GALLERY</p>
         <h2>ใส่ PIN เพื่อเข้าดูรูป</h2>
         <p class="pin-desc">แกลเลอรีนี้ถูกตั้งค่าเป็นส่วนตัว กรุณากรอกรหัสผ่านจากทีมงาน</p>
-        <form onsubmit="unlockGallery(event)" class="pin-form">
+        <form id="galleryPinForm" class="pin-form">
           <input id="galleryPin" type="password" inputmode="numeric" placeholder="กรอกรหัส PIN" autofocus maxlength="12">
           <button type="submit" class="btn btn-primary">เข้าสู่แกลเลอรี</button>
         </form>
@@ -65,15 +65,15 @@
     <!-- Toolbar & Filter Tabs -->
     <section class="gallery-controls">
       <div class="filter-tabs">
-        <button id="filterAll" class="tab-btn active" onclick="setPhotoFilter('all')">รูปทั้งหมด</button>
-        <button id="filterRecent" class="tab-btn" onclick="setPhotoFilter('recent')">
+        <button id="filterAll" class="tab-btn active" data-action="filter-all">รูปทั้งหมด</button>
+        <button id="filterRecent" class="tab-btn" data-action="filter-recent">
           <span class="tab-sparkle">⚡</span> ล่าสุด <span id="recentCount" class="tab-count" style="display:none">0</span>
         </button>
       </div>
 
       <label class="time-filter" for="photoTimeFilter">
         <span>ช่วงเวลา</span>
-        <select id="photoTimeFilter" onchange="setPhotoTimeFilter(this.value)" aria-label="กรองรูปตามเวลาที่เพิ่มในแกลเลอรี">
+        <select id="photoTimeFilter" aria-label="กรองรูปตามเวลาที่เพิ่มในแกลเลอรี">
           <option value="all">ทุกช่วงเวลา</option>
           <option value="15m">15 นาทีล่าสุด</option>
           <option value="1h">1 ชั่วโมงล่าสุด</option>
@@ -85,14 +85,14 @@
       <div class="search-control">
         <div class="gallery-search">
           <span aria-hidden="true">⌕</span>
-          <input id="gallerySearch" type="search" placeholder="ค้นหาชื่อไฟล์ เช่น IMG_0025" autocomplete="off" oninput="filterGalleryPhotos(this.value)" aria-label="ค้นหารูปจากชื่อไฟล์">
-          <button type="button" class="search-clear" onclick="clearGallerySearch()" aria-label="ล้างคำค้น">ล้าง</button>
+          <input id="gallerySearch" type="search" placeholder="ค้นหาชื่อไฟล์ เช่น IMG_0025" autocomplete="off" aria-label="ค้นหารูปจากชื่อไฟล์">
+          <button type="button" class="search-clear" data-action="search-clear" aria-label="ล้างคำค้น">ล้าง</button>
         </div>
         <span id="searchStatus" class="search-status" aria-live="polite"></span>
       </div>
 
       <div class="toolbar-actions">
-        <button class="btn btn-ghost icon-only" onclick="loadPhotos(true)" title="รีเฟรชรูปภาพ">
+        <button class="btn btn-ghost icon-only" data-action="refresh-photos" title="รีเฟรชรูปภาพ">
           <span class="btn-icon">🔄</span>
         </button>
       </div>
@@ -114,7 +114,7 @@
         <h3>เปิดแกลเลอรีนี้บนอุปกรณ์อื่น</h3>
         <p class="qr-share-desc">สแกน QR Code หรือแตะคัดลอกลิงก์เพื่อส่งต่อให้เพื่อนหรือเปิดดูภายหลัง</p>
         <div class="qr-actions">
-          <button class="btn btn-secondary" onclick="copyShareText()">
+          <button class="btn btn-secondary" data-action="copy-share-text">
             <span class="btn-icon">🔗</span> คัดลอกลิงก์แกลเลอรี
           </button>
           <a id="contactOwner" class="btn btn-ghost" href="#" hidden><span class="btn-icon">✉</span> ติดต่อฉัน</a>
@@ -130,8 +130,8 @@
       <div class="owner-badge">
         <span class="owner-icon">⚡</span>
         <span class="owner-label">Photo Booth Experience by</span>
-        <a href="https://instagram.com/cs.bxxm" target="_blank" rel="noopener" class="owner-brand">
-          CS.BXXM STUDIO <span class="handle">(@cs.bxxm)</span> ↗
+        <a id="ownerInstagram" href="https://instagram.com/cs.bxxm" target="_blank" rel="noopener" class="owner-brand">
+          CS.BXXM STUDIO <span id="ownerInstagramHandle" class="handle">(@cs.bxxm)</span> ↗
         </a>
       </div>
       <div class="footer-meta">
@@ -142,7 +142,7 @@
   </main>
 
   <aside class="floating-gallery-qr" id="floatingGalleryQr" hidden>
-    <button type="button" class="floating-gallery-qr-trigger" onclick="openGalleryQrDialog()" aria-label="เปิด QR Code สำหรับแกลเลอรี">
+    <button type="button" class="floating-gallery-qr-trigger" data-action="open-gallery-qr" aria-label="เปิด QR Code สำหรับแกลเลอรี">
       <img id="floatingQrImage" alt="QR Code เปิดแกลเลอรีนี้">
       <span>สแกนดูรูป</span>
     </button>
@@ -152,44 +152,44 @@
   <aside class="floating-dock" id="floatingDock">
     <div class="dock-container">
       <div id="normalDock" class="dock-row">
-        <button class="btn btn-primary dock-btn" onclick="toggleSelectionMode()" id="downloadLinks">
+        <button class="btn btn-primary dock-btn" data-action="toggle-selection" id="downloadLinks">
           <span class="btn-icon">✓</span> เลือกรูปเพื่อบันทึก
         </button>
-        <button class="btn btn-secondary dock-btn" onclick="shareGalleryNative()">
+        <button class="btn btn-secondary dock-btn" data-action="share-gallery">
           <span class="btn-icon">🔗</span> แชร์แกลเลอรี
         </button>
       </div>
 
       <div id="selectionDock" class="dock-row selection-dock" style="display:none">
         <span id="selectedCount" class="selection-pill">เลือก 0 รูป</span>
-        <button class="btn btn-secondary dock-btn" onclick="selectAllPhotos()" id="selectAllBtn">เลือกทั้งหมด</button>
-        <button class="btn btn-ghost dock-btn" onclick="clearPhotoSelection()" id="clearSelectionBtn">ล้างที่เลือก</button>
-        <button id="downloadSelectedBtn" class="btn btn-primary dock-btn" onclick="downloadSelectedPhotos(event)" disabled>
+        <button class="btn btn-secondary dock-btn" data-action="select-all" id="selectAllBtn">เลือกทั้งหมด</button>
+        <button class="btn btn-ghost dock-btn" data-action="clear-selection" id="clearSelectionBtn">ล้างที่เลือก</button>
+        <button id="downloadSelectedBtn" class="btn btn-primary dock-btn" data-action="download-selected" disabled>
           <span class="btn-icon">↓</span> ดาวน์โหลดที่เลือก
         </button>
-        <button class="btn btn-ghost dock-btn" onclick="toggleSelectionMode()">ยกเลิก</button>
+        <button class="btn btn-ghost dock-btn" data-action="toggle-selection">ยกเลิก</button>
       </div>
     </div>
   </aside>
 
   <!-- Interactive Lightbox Modal -->
-  <div id="lightbox" class="lightbox-modal" onclick="if(event.target.id==='lightbox') closeLightbox()"></div>
+  <div id="lightbox" class="lightbox-modal"></div>
 
   <dialog id="downloadFallbackDialog" class="download-fallback-dialog">
     <div class="download-fallback-content">
-      <button class="btn btn-ghost download-fallback-close" onclick="document.querySelector('#downloadFallbackDialog').close()">ปิด ✕</button>
+      <button class="btn btn-ghost download-fallback-close" data-action="close-download-dialog">ปิด ✕</button>
       <span class="download-fallback-kicker">บันทึกรูปที่เลือก</span>
       <h2>ดาวน์โหลดรูปภาพ</h2>
       <p id="downloadFallbackMessage">ไฟล์จะถูกดาวน์โหลดลงโฟลเดอร์ Downloads หรือแอป Files ของอุปกรณ์</p>
       <progress id="downloadFallbackProgress" class="download-fallback-progress" max="100" hidden></progress>
       <section id="androidDownloadQueue" class="android-download-queue" hidden>
         <p id="androidDownloadQueueMessage"></p>
-        <a id="androidDownloadNextLink" class="btn btn-primary download-fallback-link" href="#" onclick="advanceAndroidDownloadQueue(event)"></a>
-        <button id="androidSaveAsButton" class="btn btn-secondary" type="button" onclick="saveAndroidCurrentWithPicker(event)" hidden>เลือกที่เก็บและบันทึก</button>
+        <a id="androidDownloadNextLink" class="btn btn-primary download-fallback-link" href="#" data-action="android-download-next"></a>
+        <button id="androidSaveAsButton" class="btn btn-secondary" type="button" data-action="android-save-current" hidden>เลือกที่เก็บและบันทึก</button>
         <progress id="androidSaveAsProgress" class="android-save-progress" max="100" hidden></progress>
         <p id="androidSaveAsStatus" class="android-save-status" aria-live="polite" hidden></p>
-        <button id="androidSaveAsRetry" class="btn btn-ghost" type="button" onclick="retryAndroidSaveAs(event)" hidden>ลองบันทึกรูปนี้อีกครั้ง</button>
-        <a id="retryAndroidLastLink" class="btn btn-secondary download-fallback-link" href="#" onclick="refreshAndroidRetryUrl(event)" hidden>ลองดาวน์โหลดรูปก่อนหน้าอีกครั้ง</a>
+        <button id="androidSaveAsRetry" class="btn btn-ghost" type="button" data-action="android-save-retry" hidden>ลองบันทึกรูปนี้อีกครั้ง</button>
+        <a id="retryAndroidLastLink" class="btn btn-secondary download-fallback-link" href="#" data-action="android-refresh-retry" hidden>ลองดาวน์โหลดรูปก่อนหน้าอีกครั้ง</a>
       </section>
       <details id="downloadIndividualDetails" class="download-individual-details">
         <summary>ดาวน์โหลดรูปแยกเอง</summary>
@@ -201,14 +201,14 @@
       </details>
     </div>
   </dialog>
-  <dialog id="galleryQrDialog" class="gallery-qr-dialog" onclick="if(event.target===this) closeGalleryQrDialog()">
+  <dialog id="galleryQrDialog" class="gallery-qr-dialog">
     <div class="gallery-qr-dialog-content">
-      <button type="button" class="gallery-qr-close" onclick="closeGalleryQrDialog()" aria-label="ปิด">✕</button>
+      <button type="button" class="gallery-qr-close" data-action="close-gallery-qr" aria-label="ปิด">✕</button>
       <p class="section-eyebrow">SCAN & SHARE</p>
       <h2>สแกนเพื่อเปิดแกลเลอรี</h2>
       <img id="largeQrImage" alt="QR Code สำหรับเปิดแกลเลอรีและดาวน์โหลดรูป">
       <p>เปิดกล้องมือถือแล้วสแกน QR Code เพื่อดูและดาวน์โหลดรูปทั้งหมด</p>
-      <button type="button" class="btn btn-secondary" onclick="copyShareText()">คัดลอกลิงก์แกลเลอรี</button>
+      <button type="button" class="btn btn-secondary" data-action="copy-share-text">คัดลอกลิงก์แกลเลอรี</button>
     </div>
   </dialog>
 
@@ -216,8 +216,6 @@
   <!-- Toast Notification Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script>window.MOMENTLINK_API_URL="";</script>
-  <script src="/js/gallery.js?v=20261123-slideshow-title-wrap-1"></script>
-  <script>initGallery()</script>
+  <script src="/js/gallery.js?v=20261128-gallery-csp-1" defer></script>
 </body>
 </html>
