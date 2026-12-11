@@ -767,11 +767,25 @@ function setPublicSlideshowInterval(value) {
   state.slideTimer = setInterval(() => { if (publicSlideshowState === state && !state.paused) stepPublicSlideshow(1); }, milliseconds);
 }
 
+function syncPublicSlideshowFullscreenLayout() {
+  const screen = document.querySelector("#publicSlideshow");
+  if (!screen) return;
+  const isFullscreen = document.fullscreenElement === screen;
+  screen.classList.toggle("fullscreen-mode", isFullscreen);
+  screen.classList.toggle("fullscreen-portrait", isFullscreen && window.innerHeight >= window.innerWidth);
+}
+
+document.addEventListener("fullscreenchange", syncPublicSlideshowFullscreenLayout);
+window.addEventListener("resize", () => {
+  if (document.fullscreenElement) syncPublicSlideshowFullscreenLayout();
+});
+
 async function togglePublicSlideshowFullscreen() {
   const screen = document.querySelector("#publicSlideshow");
   try {
     if (!document.fullscreenElement) await screen?.requestFullscreen();
     else await document.exitFullscreen();
+    syncPublicSlideshowFullscreenLayout();
   } catch (error) {
     showToast("กด F11 เพื่อขยายหน้าต่างเต็มจอ", "info");
   }
